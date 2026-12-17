@@ -578,6 +578,21 @@ fun SettingsScreen(
                         Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        // The floating bug button on every screen: on or off. Reporting stays
+                        // available from the buttons below either way.
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Show bug-report button", style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    "The floating bug icon on every screen. You can always report a bug from here.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(checked = showBugButton, onCheckedChange = { viewModel.setShowBugButton(it) })
+                        }
+                        HorizontalDivider(Modifier.padding(vertical = 4.dp))
                         Button(
                             onClick = { onOpenBugReport(ReportMode.BUG_REPORT) },
                             modifier = Modifier.fillMaxWidth()
