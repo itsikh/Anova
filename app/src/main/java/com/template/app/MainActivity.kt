@@ -69,6 +69,7 @@ class MainActivity : FragmentActivity() {
     @Inject lateinit var alertManager: com.template.app.notifications.AnovaAlertManager
     @Inject lateinit var guard: com.template.app.anova.CookGuard
     @Inject lateinit var readiness: com.template.app.anova.PhoneReadiness
+    @Inject lateinit var updater: com.template.app.update.AutoUpdater
 
     override fun onResume() {
         super.onResume()
@@ -83,6 +84,13 @@ class MainActivity : FragmentActivity() {
         // Back from system settings, or opened after a change: re-read what's allowed (the
         // screens show it, so no notification here).
         lifecycleScope.launch { readiness.checkForLost("app opened", notify = false) }
+        if (intent?.getBooleanExtra(com.template.app.update.AutoUpdater.EXTRA_INSTALL_UPDATE, false) == true) {
+            // "Install" on the update notification: go straight to installing.
+            intent?.removeExtra(com.template.app.update.AutoUpdater.EXTRA_INSTALL_UPDATE)
+            updater.installLatest()
+        } else {
+            updater.checkInBackground()   // throttled; respects the auto-check setting
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -101,51 +109,14 @@ class MainActivity : FragmentActivity() {
             // One look everywhere: the black "Bedside" design reads best at night and in a
             // dark kitchen, and its alarm colors are tuned for it.
             AnovaTheme(darkTheme = true) {
-                val updatePrompt by mainViewModel.updatePrompt.collectAsState()
-
                 Box(Modifier.fillMaxSize()) {
                     AppNavHost()
                     AlarmHost()
                 }
-
-                when (val prompt = updatePrompt) {
-                    is MainViewModel.UpdatePromptState.Available -> {
-                        AlertDialog(
-                            onDismissRequest = { mainViewModel.dismissUpdatePrompt() },
-                            title = { Text("Update Available") },
-                            text = { Text("Version ${prompt.info.version} is available. Would you like to download and install it now?") },
-                            confirmButton = {
-                                Button(onClick = { mainViewModel.downloadAndInstall(prompt.info) }) {
-                                    Text("Update Now")
-                                }
-                            },
-                            dismissButton = {
-                                TextButton(onClick = { mainViewModel.dismissUpdatePrompt() }) {
-                                    Text("Later")
-                                }
-                            }
-                        )
-                    }
-                    is MainViewModel.UpdatePromptState.Downloading -> {
-                        AlertDialog(
-                            onDismissRequest = {},
-                            title = { Text("Downloading Update") },
-                            text = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    CircularProgressIndicator(Modifier.size(20.dp))
-                                    Text("Downloading update, please wait…")
-                                }
-                            },
-                            confirmButton = {}
-                        )
-                    }
-                    else -> {}
-                }
+                UpdatePrompt(mainViewModel)
             }
         }
+        updater.armPeriodicCheck()
         lifecycleScope.launch { crashAutoReporter.checkAndReport() }
         // While a guard alarm rings, show over the lock screen and wake the display; once it's
         // answered the app goes back behind the lock screen.
@@ -162,5 +133,55 @@ class MainActivity : FragmentActivity() {
                 }
             }
         }
+    }
+}
+
+/**
+ * The update prompt: one tap installs (no system dialog where Android allows it). Hidden while
+ * an alarm rings — the alarm screen comes first.
+ */
+@androidx.compose.runtime.Composable
+private fun UpdatePrompt(vm: MainViewModel) {
+    val state by vm.update.collectAsState()
+    val dismissed by vm.dismissedVersion.collectAsState()
+    val guard by vm.guardStatus.collectAsState()
+    if (guard.ringing.isNotEmpty()) return
+    when (val s = state) {
+        is com.template.app.update.AutoUpdater.State.Available -> if (dismissed != s.info.version) {
+            AlertDialog(
+                onDismissRequest = { vm.later(s.info) },
+                title = { Text("Update to v${s.info.version}") },
+                text = {
+                    Text("You have v${BuildConfig.VERSION_NAME}. Installing takes a few seconds: the app closes, " +
+                        "then a notification lets you reopen it. Settings and history are kept." +
+                        if (guard.active) " Your cook keeps running; its protection pauses for those seconds." else "")
+                },
+                confirmButton = { Button(onClick = { vm.install(s.info) }) { Text("Install now") } },
+                dismissButton = { TextButton(onClick = { vm.later(s.info) }) { Text("Later") } }
+            )
+        }
+        is com.template.app.update.AutoUpdater.State.Installing -> AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Updating to v${s.info.version}") },
+            text = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    CircularProgressIndicator(Modifier.size(20.dp))
+                    Text(s.step)
+                }
+            },
+            confirmButton = {}
+        )
+        is com.template.app.update.AutoUpdater.State.Failed -> AlertDialog(
+            onDismissRequest = { vm.clearFailure() },
+            title = { Text("Update didn't install") },
+            text = { Text(s.message) },
+            confirmButton = {
+                val info = s.info
+                if (info != null) Button(onClick = { vm.install(info) }) { Text("Try again") }
+                else TextButton(onClick = { vm.clearFailure() }) { Text("OK") }
+            },
+            dismissButton = { if (s.info != null) TextButton(onClick = { vm.clearFailure() }) { Text("Later") } }
+        )
+        else -> {}
     }
 }

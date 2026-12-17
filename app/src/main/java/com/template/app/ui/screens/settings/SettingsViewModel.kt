@@ -67,6 +67,7 @@ class SettingsViewModel @Inject constructor(
     private val firebaseAuth: AnovaFirebaseAuth,
     private val anovaAccessToken: com.template.app.anova.cloud.AnovaAccessToken,
     val readiness: com.template.app.anova.PhoneReadiness,
+    private val autoUpdater: com.template.app.update.AutoUpdater,
     @ApplicationContext private val context: Context
 ) : ViewModel() {
 
@@ -161,7 +162,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             _updateState.value = UpdateState.Checking
             try {
-                val update = updateManager.checkForUpdate()
+                val update = autoUpdater.check(force = true)
                 _updateState.value = if (update != null) UpdateState.UpdateAvailable(update)
                                      else UpdateState.UpToDate
             } catch (e: Exception) {
@@ -176,28 +177,10 @@ class SettingsViewModel @Inject constructor(
      * If `REQUEST_INSTALL_PACKAGES` has not been granted, opens the system settings page first.
      */
     fun downloadAndInstall(info: UpdateInfo) {
-        viewModelScope.launch {
-            if (!context.packageManager.canRequestPackageInstalls()) {
-                val intent = Intent(
-                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:${context.packageName}")
-                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(intent)
-                _updateState.value = UpdateState.Error(
-                    "Allow installing from this source in Settings, then try again"
-                )
-                return@launch
-            }
-            _updateState.value = UpdateState.Downloading
-            val apkFile = updateManager.downloadApk(info.downloadUrl)
-            if (apkFile != null) {
-                _updateState.value = UpdateState.ReadyToInstall(apkFile.absolutePath)
-                context.startActivity(updateManager.createInstallIntent(apkFile))
-            } else {
-                _updateState.value = UpdateState.Error("Download failed — opening browser instead")
-                context.startActivity(updateManager.createBrowserDownloadIntent())
-            }
-        }
+        // One tap: AutoUpdater downloads and installs (no system dialog where Android allows
+        // it); its progress and any failure show in the app-wide update dialog.
+        autoUpdater.install(info)
+        _updateState.value = UpdateState.Idle
     }
 
     fun resetUpdateState() {

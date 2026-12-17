@@ -356,9 +356,9 @@ fun SettingsScreen(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text("Check for Updates", style = MaterialTheme.typography.bodyLarge)
+                                Text("Check for updates automatically", style = MaterialTheme.typography.bodyLarge)
                                 Text(
-                                    "Fetch latest release from GitHub on launch",
+                                    "When you open the app and every 6 hours. Install is one tap — no system prompts on Android 12+.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -404,7 +404,7 @@ fun SettingsScreen(
                                 ) {
                                     Icon(Icons.Default.Download, null)
                                     Spacer(Modifier.width(8.dp))
-                                    Text("Download & Install v${state.info.version}")
+                                    Text("Install v${state.info.version}")
                                 }
                             }
                             is SettingsViewModel.UpdateState.Downloading -> {
