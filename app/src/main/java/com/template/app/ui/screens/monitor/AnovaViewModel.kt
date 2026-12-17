@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
@@ -35,6 +36,9 @@ import javax.inject.Inject
 // Alarm types now live in the anova package (TemperatureAlarms runs app-wide).
 typealias AlertType = com.template.app.anova.AlertType
 typealias ActiveAlert = com.template.app.anova.ActiveAlert
+
+/** Longest the Start/Stop buttons stay busy waiting for the cooker to confirm. */
+private const val COMMAND_PENDING_TIMEOUT_MS = 20_000L
 
 @HiltViewModel
 class AnovaViewModel @Inject constructor(
@@ -115,6 +119,8 @@ class AnovaViewModel @Inject constructor(
 
     /** Alarms currently active (condition still met, not yet acknowledged by user). */
     val activeAlerts: StateFlow<List<ActiveAlert>> = alarms.activeAlerts
+    /** Min alarm live (cooking and up to temperature). */
+    val minAlarmArmed: StateFlow<Boolean> = alarms.minArmed
 
     init {
         // Device confirmed a status change → the start/stop command was delivered.
@@ -190,38 +196,57 @@ class AnovaViewModel @Inject constructor(
 
     /** Drop the connection and connect again with the current credentials. */
     private fun reconnectNow() {
-        repository.disconnect()
+        repository.disconnect(forget = false)
         repository.connect()
     }
 
-    /** Sign out of the Anova account and drop the connection. */
+    /**
+     * Sign out of the Anova account. A saved access token keeps working, so reconnect with
+     * it; without one there is nothing left to connect with.
+     */
     fun signOut() {
-        repository.disconnect()
+        val wasConnected = repository.deviceState.value.connectionState != ConnectionState.DISCONNECTED
         firebaseAuth.clearAll()
+        if (repository.accessToken.usable() != null) {
+            if (wasConnected) reconnectNow()
+        } else {
+            repository.disconnect()
+        }
     }
 
     // ── Cook control ──────────────────────────────────────────────────────────
 
-    fun startCook() {
-        viewModelScope.launch {
-            _cookCommandPending.value = true
-            val ok = repository.startCook()
-            if (!ok) { _cookCommandPending.value = false; _controlError.value = repository.lastCommandError ?: "Failed to start cook — check connection." }
-        }
-    }
+    fun startCook() = runCookCommand("Failed to start cook — check connection.") { repository.startCook() }
 
-    fun stopCook() {
+    fun stopCook() = runCookCommand("Failed to stop cook — check connection.") { repository.stopCook() }
+
+    /**
+     * Start/stop: one at a time, connecting first if the link dropped. The buttons stay busy
+     * until the cooker's state changes — or [COMMAND_PENDING_TIMEOUT_MS] passes, so a lost
+     * state push can't leave them disabled forever.
+     */
+    private var commandSeq = 0
+
+    private fun runCookCommand(failure: String, command: suspend () -> Boolean) {
+        if (_cookCommandPending.value) return
+        _cookCommandPending.value = true
+        val seq = ++commandSeq
         viewModelScope.launch {
-            _cookCommandPending.value = true
-            val ok = repository.stopCook()
-            if (!ok) { _cookCommandPending.value = false; _controlError.value = repository.lastCommandError ?: "Failed to stop cook — check connection." }
+            val ok = repository.ensureConnected(timeoutMs = 20_000L) && command()
+            if (!ok) {
+                _cookCommandPending.value = false
+                _controlError.value = repository.lastCommandError ?: failure
+                return@launch
+            }
+            delay(COMMAND_PENDING_TIMEOUT_MS)
+            if (seq == commandSeq) _cookCommandPending.value = false
         }
     }
 
     /** Set the target temperature, given in Celsius (dialogs validate and convert). */
     fun updateTempC(targetC: Float) {
         viewModelScope.launch {
-            val ok = repository.setTargetTemp(targetC)
+            val ok = repository.ensureConnected(timeoutMs = 20_000L) && repository.setTargetTemp(targetC)
             if (!ok) _controlError.value = repository.lastCommandError ?: "Failed to update temperature — check connection."
         }
     }
@@ -231,7 +256,7 @@ class AnovaViewModel @Inject constructor(
         val totalSeconds = (hours.coerceAtLeast(0) * 3600) + (minutes.coerceAtLeast(0) * 60)
         if (totalSeconds <= 0) { _controlError.value = "Enter a time greater than zero."; return }
         viewModelScope.launch {
-            val ok = repository.setTimer(totalSeconds)
+            val ok = repository.ensureConnected(timeoutMs = 20_000L) && repository.setTimer(totalSeconds)
             if (!ok) _controlError.value = repository.lastCommandError ?: "The cooker didn't confirm the new timer. Check it on the device."
         }
     }

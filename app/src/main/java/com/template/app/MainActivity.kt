@@ -60,6 +60,13 @@ import javax.inject.Inject
 class MainActivity : FragmentActivity() {
 
     @Inject lateinit var crashAutoReporter: CrashAutoReporter
+    @Inject lateinit var alertManager: com.template.app.notifications.AnovaAlertManager
+
+    override fun onResume() {
+        super.onResume()
+        // The user is looking at the app now (alarms show there): silence a ringing alert.
+        alertManager.stopAlertSound()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

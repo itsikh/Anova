@@ -71,6 +71,8 @@ fun PresetsSheet(
     var showAddEdit by remember { mutableStateOf(false) }
     var editTarget  by remember { mutableStateOf<Preset?>(null) }
     var errorMsg    by remember { mutableStateOf<String?>(null) }
+    var confirmDelete by remember { mutableStateOf<Preset?>(null) }
+    val starting by vm.starting.collectAsState()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -132,14 +134,14 @@ fun PresetsSheet(
                             preset = preset,
                             useCelsius = useCelsius,
                             onStart = {
-                                vm.startCookWithPreset(
+                                if (!starting) vm.startCookWithPreset(
                                     preset,
                                     onError = { errorMsg = it },
                                     onDone  = { onDismiss() }
                                 )
                             },
                             onEdit = { editTarget = preset; showAddEdit = true },
-                            onDelete = { vm.delete(preset) }
+                            onDelete = { confirmDelete = preset }
                         )
                     }
                 }
@@ -153,6 +155,16 @@ fun PresetsSheet(
             useCelsius = useCelsius,
             onSave    = { vm.save(it); showAddEdit = false },
             onDismiss = { showAddEdit = false }
+        )
+    }
+
+    confirmDelete?.let { p ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text("Delete preset?") },
+            text  = { Text("\"${p.name}\" will be removed.") },
+            confirmButton = { TextButton(onClick = { vm.delete(p); confirmDelete = null }) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } }
         )
     }
 
@@ -301,7 +313,7 @@ private fun PresetEditDialog(
                 }
                 val h = hours.trim().ifEmpty { "0" }.toIntOrNull()
                 val m = minutes.trim().ifEmpty { "0" }.toIntOrNull()
-                if (h == null || m == null || h < 0 || m !in 0..59) { formError = "Timer: whole hours and 0–59 minutes"; return@TextButton }
+                if (h == null || m == null || h !in 0..99 || m !in 0..59) { formError = "Timer: 0–99 hours and 0–59 minutes"; return@TextButton }
                 onSave(
                     (initial ?: Preset(name = "", targetTemp = 0f, timerMinutes = 0)).copy(
                         name         = name.trim().ifBlank { return@TextButton },

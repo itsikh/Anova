@@ -97,12 +97,12 @@ fun GoogleSignInWebViewDialog(
 
                                 webViewClient = object : WebViewClient() {
                                     override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
-                                        AppLogger.d(TAG, "onPageStarted: ${url?.take(120)}")
+                                        AppLogger.d(TAG, "onPageStarted: ${redact(url)}")
                                         isLoading = true
                                     }
 
                                     override fun onPageFinished(view: WebView?, url: String?) {
-                                        AppLogger.d(TAG, "onPageFinished: ${url?.take(120)}")
+                                        AppLogger.d(TAG, "onPageFinished: ${redact(url)}")
                                         isLoading = false
                                         // Fallback: shouldOverrideUrlLoading may not fire when
                                         // the fragment (#id_token=...) is stripped from the Uri.
@@ -113,7 +113,7 @@ fun GoogleSignInWebViewDialog(
                                         if (host == AnovaCloudConfig.FIREBASE_AUTH_HANDLER_HOST && !intercepted) {
                                             view?.evaluateJavascript("window.location.href") { href ->
                                                 val cleaned = href?.trim('"') ?: ""
-                                                AppLogger.d(TAG, "onPageFinished JS href: ${cleaned.take(120)}")
+                                                AppLogger.d(TAG, "onPageFinished JS href: ${redact(cleaned)}")
                                                 if (cleaned.contains("id_token=") && !intercepted) {
                                                     intercepted = true
                                                     AppLogger.i(TAG, "✅ onPageFinished fallback — intercepting Firebase handler")
@@ -133,14 +133,17 @@ fun GoogleSignInWebViewDialog(
                                         val code = error?.errorCode ?: -1
                                         // Only log main-frame errors (not sub-resource failures)
                                         if (request?.isForMainFrame == true) {
-                                            AppLogger.e(TAG, "Main frame error [$code] $desc — url: ${url.take(120)}")
+                                            AppLogger.e(TAG, "Main frame error [$code] $desc — url: ${redact(url)}")
                                         }
                                     }
 
                                     @Deprecated("Deprecated in Java")
                                     override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
-                                        AppLogger.e(TAG, "SSL error: ${error?.primaryError} — proceeding anyway")
-                                        handler?.proceed()
+                                        // Never proceed: this page collects Google credentials, and an
+                                        // invalid certificate means someone may be intercepting it.
+                                        AppLogger.e(TAG, "SSL error ${error?.primaryError} on ${redact(error?.url)} — blocked")
+                                        handler?.cancel()
+                                        isLoading = false
                                     }
 
                                     override fun shouldOverrideUrlLoading(
@@ -149,7 +152,7 @@ fun GoogleSignInWebViewDialog(
                                     ): Boolean {
                                         val url = request?.url?.toString() ?: return false
                                         val host = request.url?.host ?: ""
-                                        AppLogger.d(TAG, "shouldOverrideUrlLoading host=$host url=${url.take(120)}")
+                                        AppLogger.d(TAG, "shouldOverrideUrlLoading host=$host url=${redact(url)}")
 
                                         if (host == AnovaCloudConfig.FIREBASE_AUTH_HANDLER_HOST && !intercepted) {
                                             intercepted = true
@@ -174,5 +177,19 @@ fun GoogleSignInWebViewDialog(
                 }
             }
         }
+    }
+}
+
+/**
+ * Host + path only: sign-in URLs carry id tokens / auth codes in the query or fragment, and
+ * logs end up in bug reports.
+ */
+private fun redact(url: String?): String {
+    if (url.isNullOrBlank()) return "?"
+    return try {
+        val u = android.net.Uri.parse(url)
+        "${u.scheme}://${u.host}${u.path ?: ""}"
+    } catch (e: Exception) {
+        "?"
     }
 }

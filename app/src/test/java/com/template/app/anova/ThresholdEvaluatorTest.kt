@@ -95,4 +95,43 @@ class ThresholdEvaluatorTest {
         e.evaluate(75f, 60f, true, maxOnly, T0 + 12 * repeat)
         assertEquals(1, e.evaluate(75f, 60f, true, maxOnly, T0 + 12 * repeat + debounce).size)
     }
+
+    @Test fun `breach must be seen again for the full debounce after a connection gap`() {
+        val e = evaluator()
+        e.evaluate(75f, 60f, true, maxOnly, T0)                        // breach starts
+        e.onConnectionLost(T0 + 10_000)
+        // Back 40 s later: without the gap rule this would fire at once (T0 + 50 s > debounce).
+        assertTrue(e.evaluate(75f, 60f, true, maxOnly, T0 + 50_000).isEmpty())
+        assertTrue(e.evaluate(75f, 60f, true, maxOnly, T0 + 50_000 + debounce - 1).isEmpty())
+        assertEquals(1, e.evaluate(75f, 60f, true, maxOnly, T0 + 50_000 + debounce).size)
+    }
+
+    @Test fun `min alarm stays armed across a long gap in the same cook`() {
+        val e = evaluator()
+        e.evaluate(60f, 60f, true, minOnly, T0)                         // target reached
+        e.onConnectionLost(T0 + 1_000)
+        val back = T0 + 60 * 60_000L                                    // an hour offline
+        // The water cooled during the gap: that is exactly what the min alarm is for.
+        assertTrue(e.evaluate(50f, 60f, true, minOnly, back).isEmpty())  // debounce restarts
+        assertEquals(1, e.evaluate(50f, 60f, true, minOnly, back + debounce).size)
+        assertTrue(e.minArmed)
+    }
+
+    @Test fun `target change clears an active min alarm`() {
+        val e = evaluator()
+        e.evaluate(60f, 60f, true, minOnly, T0)
+        e.evaluate(50f, 60f, true, minOnly, T0 + 1_000)
+        assertEquals(1, e.evaluate(50f, 60f, true, minOnly, T0 + 1_000 + debounce).size)
+        e.onTargetChanged()
+        assertEquals(listOf(Event.Clear(AlertType.MIN)), e.evaluate(50f, 70f, true, minOnly, T0 + 2_000 + debounce))
+    }
+
+    @Test fun `after a short gap the min alarm stays armed`() {
+        val e = evaluator()
+        e.evaluate(60f, 60f, true, minOnly, T0)
+        e.onConnectionLost(T0 + 1_000)
+        val back = T0 + 61_000
+        assertTrue(e.evaluate(50f, 60f, true, minOnly, back).isEmpty())   // debounce restarts
+        assertEquals(1, e.evaluate(50f, 60f, true, minOnly, back + debounce).size)
+    }
 }

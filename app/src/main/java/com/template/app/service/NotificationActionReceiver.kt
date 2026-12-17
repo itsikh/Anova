@@ -33,20 +33,28 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
+        if (action == AnovaAlertManager.ACTION_STOP_SOUND) {
+            alertManager.stopAlertSound()
+            return
+        }
         if (action != AnovaAlertManager.ACTION_STOP_COOK && action != AnovaAlertManager.ACTION_ADD_HOUR) return
         val pending = goAsync()
         val work = workScope.async {
+            // The command runs detached in the transport (a timeout here can't cancel it), so a
+            // timeout says nothing about the outcome: report failure only on a real "false".
             val ok = withTimeoutOrNull(WORK_TIMEOUT_MS) {
                 if (!repository.ensureConnected(timeoutMs = 20_000L)) return@withTimeoutOrNull false
                 if (action == AnovaAlertManager.ACTION_STOP_COOK) repository.stopCook() else repository.addHour()
-            } ?: false
-            if (ok) {
+            }
+            if (ok == null) {
+                AppLogger.w("NotificationAction", "$action still running after ${WORK_TIMEOUT_MS / 1000}s — not reporting")
+            } else if (ok) {
                 alertManager.cancel(AnovaAlertManager.NOTIFICATION_ID_ACTION_FAIL)
             } else {
                 AppLogger.w("NotificationAction", "$action failed")
                 alertManager.postEventAlert(
                     if (action == AnovaAlertManager.ACTION_STOP_COOK) "Couldn't stop the cook" else "Couldn't add an hour",
-                    "The cooker didn't respond. Open the app to check the connection.",
+                    repository.lastCommandError ?: "The cooker didn't respond. Open the app to check the connection.",
                     AnovaAlertManager.NOTIFICATION_ID_ACTION_FAIL
                 )
             }
@@ -63,7 +71,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
     private companion object {
         /** Outlives any single broadcast; work here is bounded by [WORK_TIMEOUT_MS]. */
         val workScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        const val WORK_TIMEOUT_MS = 45_000L
+        const val WORK_TIMEOUT_MS = 120_000L
         /** Stay well inside the shortest (foreground) broadcast window of ~10 s. */
         const val RECEIVER_HOLD_MS = 8_000L
     }

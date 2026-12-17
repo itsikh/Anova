@@ -302,6 +302,14 @@ class SettingsViewModel @Inject constructor(
         anovaSettings.setReconnectIntervalsMin(AnovaSettings.parseReconnectIntervals(csv))
     }
 
+    /** How often, and how many times, a scheduled command retries an unreachable cooker. */
+    val schedulerRetryMs: StateFlow<Long> = anovaSettings.schedulerRetryMs
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AnovaSettings.DEFAULT_SCHEDULER_RETRY_MS)
+    val schedulerMaxRetries: StateFlow<Int> = anovaSettings.schedulerMaxRetries
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AnovaSettings.DEFAULT_SCHEDULER_MAX_RETRIES)
+    fun setSchedulerRetryMs(ms: Long) = viewModelScope.launch { anovaSettings.setSchedulerRetryMs(ms) }
+    fun setSchedulerMaxRetries(n: Int) = viewModelScope.launch { anovaSettings.setSchedulerMaxRetries(n) }
+
     val alertCookFinished: StateFlow<Boolean>   = anovaSettings.alertCookFinished.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
     val alertTempTarget: StateFlow<Boolean>     = anovaSettings.alertTempTarget.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
     val alertDeviceOffline: StateFlow<Boolean>  = anovaSettings.alertDeviceOffline.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
@@ -341,14 +349,11 @@ class SettingsViewModel @Inject constructor(
             }
         }
         anovaSettings.setAlertSoundUri(uri)
-        val vibrate = anovaSettings.alertVibrate.first()
-        alertManager.recreateAlertChannels(uri, vibrate)
     }
 
     fun setAlertVibrate(on: Boolean) = viewModelScope.launch {
         anovaSettings.setAlertVibrate(on)
-        val uri = anovaSettings.alertSoundUri.first()
-        alertManager.recreateAlertChannels(uri, on)
+        alertManager.ensureAlertChannels(on)
     }
 
     companion object {

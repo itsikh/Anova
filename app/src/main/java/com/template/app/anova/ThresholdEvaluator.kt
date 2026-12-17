@@ -35,9 +35,23 @@ class ThresholdEvaluator(
     private var lastFire = LongArray(2)
     private var breachSince = LongArray(2)
     private var snoozeUntil = LongArray(2)
+    /** When the connection was lost (0 = connected). Readings stopped then, so did the evidence. */
+    private var lostAtMs = 0L
+    private var pendingClearMin = false
+
+    /** The connection dropped: a breach must be seen afresh after reconnecting. */
+    fun onConnectionLost(now: Long) {
+        if (lostAtMs == 0L) lostAtMs = now
+    }
+
+    /** True while the min alarm can fire: cooking, and the water has reached the target. */
+    val minArmed: Boolean get() = wasRunning && hasReachedTarget
 
     /** Target changed: the min alarm must wait for the water to reach the new target. */
     fun onTargetChanged() {
+        // An active min alarm is about the old target: clear it (emitted by the next evaluate).
+        if (lastFire[AlertType.MIN.ordinal] != 0L) pendingClearMin = true
+        acked[AlertType.MIN.ordinal] = false
         hasReachedTarget = false
         lastFire[AlertType.MIN.ordinal] = 0L
         breachSince[AlertType.MIN.ordinal] = 0L
@@ -48,14 +62,24 @@ class ThresholdEvaluator(
         t: ThresholdSettings, now: Long
     ): List<Event> {
         val temp = currentC ?: return emptyList()
+        if (lostAtMs != 0L) {
+            // Back after a gap: the debounce must start over (nobody saw the breach persist).
+            // The min alarm stays armed — a cook that cooled down during the gap is exactly
+            // what it's for. A new cook is detected by a target change or an idle reading.
+            breachSince.fill(0L)
+            lostAtMs = 0L
+        }
         if (running && !wasRunning) onTargetChanged()   // new cook: wait for heat-up again
         wasRunning = running
         if (running && targetC != null && temp >= targetC - 0.5f) hasReachedTarget = true
+
+        val clear = if (pendingClearMin) { pendingClearMin = false; Event.Clear(AlertType.MIN) } else null
 
         val minLimit = t.minTemp
         val minCrossed = t.minTempEnabled && minLimit > 0f && running && hasReachedTarget && temp <= minLimit
         val maxCrossed = t.maxTempEnabled && temp >= t.maxTemp
         return listOfNotNull(
+            clear,
             step(AlertType.MIN, minCrossed, temp, minLimit, now),
             step(AlertType.MAX, maxCrossed, temp, t.maxTemp, now)
         )

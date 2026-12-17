@@ -54,6 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -240,7 +241,7 @@ fun SettingsScreen(
                         val sampleMs by viewModel.historySampleMs.collectAsState()
                         Text("History Sample Interval", style = MaterialTheme.typography.labelLarge)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            listOf(60_000L to "1m", 300_000L to "5m", 1_800_000L to "30m", 3_600_000L to "1h").forEach { (ms, label) ->
+                            listOf(60_000L to "1m", 300_000L to "5m", 1_800_000L to "30m", 3_600_000L to "1h", 86_400_000L to "24h").forEach { (ms, label) ->
                                 FilterChip(selected = sampleMs == ms, onClick = { viewModel.setHistorySampleMs(ms) },
                                     label = { Text(label) })
                             }
@@ -274,6 +275,28 @@ fun SettingsScreen(
 
                         HorizontalDivider()
 
+                        // Scheduled command retries (cooker unreachable at the scheduled time)
+                        val schedRetryMs by viewModel.schedulerRetryMs.collectAsState()
+                        val schedMaxRetries by viewModel.schedulerMaxRetries.collectAsState()
+                        Text("Scheduled command retries", style = MaterialTheme.typography.labelLarge)
+                        Text("If the cooker can't be reached at the scheduled time, try again this many times before alerting.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf(0, 3, 5, 10).forEach { n ->
+                                FilterChip(selected = schedMaxRetries == n, onClick = { viewModel.setSchedulerMaxRetries(n) },
+                                    label = { Text(if (n == 0) "No retry" else "$n×") })
+                            }
+                        }
+                        Text("Retry every", style = MaterialTheme.typography.bodyMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf(30_000L to "30s", 60_000L to "1m", 120_000L to "2m", 300_000L to "5m").forEach { (ms, label) ->
+                                FilterChip(selected = schedRetryMs == ms, onClick = { viewModel.setSchedulerRetryMs(ms) },
+                                    label = { Text(label) })
+                            }
+                        }
+
+                        HorizontalDivider()
+
                         // Auto min threshold PCT
                         val autoPct by viewModel.thresholdAutoPct.collectAsState()
                         val pctInt = (autoPct * 100).toInt()
@@ -302,7 +325,13 @@ fun SettingsScreen(
 
                         // Reconnect backoff / offline alert delay
                         val reconnectCsv by viewModel.reconnectIntervalsCsv.collectAsState()
-                        var reconnectText by remember(reconnectCsv) { mutableStateOf(reconnectCsv) }
+                        var reconnectText by remember { mutableStateOf(reconnectCsv) }
+                        // Follow the stored value when it changes elsewhere (or finishes loading),
+                        // unless it is just our own save coming back.
+                        LaunchedEffect(reconnectCsv) {
+                            val normalized = reconnectText.split(",").mapNotNull { it.trim().toIntOrNull() }.filter { it > 0 }.joinToString(",")
+                            if (normalized != reconnectCsv) reconnectText = reconnectCsv
+                        }
                         val parsedIntervals = remember(reconnectText) {
                             reconnectText.split(",").mapNotNull { it.trim().toIntOrNull() }.filter { it > 0 }
                         }
@@ -315,12 +344,16 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            // Save once typing pauses: saving every keystroke stored half-typed
+                            // values ("1,") and reset the field under the cursor.
+                            LaunchedEffect(reconnectText) {
+                                if (reconnectText == reconnectCsv) return@LaunchedEffect
+                                kotlinx.coroutines.delay(1_000L)
+                                viewModel.setReconnectIntervalsCsv(reconnectText)
+                            }
                             OutlinedTextField(
                                 value = reconnectText,
-                                onValueChange = {
-                                    reconnectText = it
-                                    viewModel.setReconnectIntervalsCsv(it)
-                                },
+                                onValueChange = { reconnectText = it },
                                 label = { Text("Retry intervals (minutes, comma-separated)") },
                                 placeholder = { Text("1,3,6") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),

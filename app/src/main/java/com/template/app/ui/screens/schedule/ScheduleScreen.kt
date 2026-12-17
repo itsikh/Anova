@@ -85,6 +85,7 @@ fun ScheduleScreen(
     val schedules by vm.schedules.collectAsState()
     val useCelsius by vm.useCelsius.collectAsState()
     val exactAllowed by vm.exactAlarmsAllowed.collectAsState()
+    val runningId by vm.runningId.collectAsState()
     var editing by remember { mutableStateOf<ScheduleEntry?>(null) }
     var showEditor by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -151,10 +152,13 @@ fun ScheduleScreen(
                 }
             }
             items(schedules, key = { it.id }) { entry ->
+                val running = entry.id == runningId
                 ScheduleCard(
                     entry = entry,
                     useCelsius = useCelsius,
-                    onEdit = if (entry.isPending) ({ editing = entry; showEditor = true }) else null,
+                    running = running,
+                    // Editing a command that is already being sent would race with it.
+                    onEdit = if (entry.isPending && !running) ({ editing = entry; showEditor = true }) else null,
                     onDelete = { vm.delete(entry) }
                 )
             }
@@ -184,22 +188,32 @@ private fun WarningCard(text: String, action: String, onAction: () -> Unit) {
     }
 }
 
-private val cardDateFmt = SimpleDateFormat("EEE, MMM d  HH:mm", Locale.getDefault())
+/** Card date in the phone's 12/24-hour style. */
+@Composable
+private fun rememberCardDateFmt(): SimpleDateFormat {
+    val is24 = android.text.format.DateFormat.is24HourFormat(LocalContext.current)
+    return remember(is24) { SimpleDateFormat(if (is24) "EEE, MMM d  HH:mm" else "EEE, MMM d  h:mm a", Locale.getDefault()) }
+}
 
 @Composable
 private fun ScheduleCard(
     entry: ScheduleEntry,
     useCelsius: Boolean,
+    running: Boolean,
     onEdit: (() -> Unit)?,
     onDelete: () -> Unit
 ) {
     val isStart = entry.type == ScheduleEntry.TYPE_START
-    val (statusLabel, statusColor) = when (entry.status) {
+    val cardDateFmt = rememberCardDateFmt()
+    val (statusLabel, statusColor) = when {
+        running -> "Running…" to AnovaOrange
+        else -> when (entry.status) {
         ScheduleEntry.STATUS_PENDING -> "Upcoming" to AnovaOrange
         ScheduleEntry.STATUS_DONE    -> "Done" to MaterialTheme.colorScheme.primary
         ScheduleEntry.STATUS_FAILED  -> "Failed" to MaterialTheme.colorScheme.error
         ScheduleEntry.STATUS_MISSED  -> "Missed" to MaterialTheme.colorScheme.error
         else                         -> entry.status to MaterialTheme.colorScheme.onSurfaceVariant
+        }
     }
     Card(
         modifier = Modifier.fillMaxWidth().then(if (onEdit != null) Modifier.clickable(onClick = onEdit) else Modifier),
@@ -276,7 +290,8 @@ private fun ScheduleEditorDialog(
     var showTime by remember { mutableStateOf(false) }
 
     val dateFmt = remember { SimpleDateFormat("EEE, d MMM yyyy", Locale.getDefault()) }
-    val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    val is24 = android.text.format.DateFormat.is24HourFormat(LocalContext.current)
+    val timeFmt = remember(is24) { SimpleDateFormat(if (is24) "HH:mm" else "h:mm a", Locale.getDefault()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,

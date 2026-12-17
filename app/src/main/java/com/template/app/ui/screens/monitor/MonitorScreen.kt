@@ -152,6 +152,7 @@ fun MonitorScreen(
     var showPresetsSheet       by remember { mutableStateOf(false) }
     var showSetDialog          by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    val is24h = android.text.format.DateFormat.is24HourFormat(context)
     var googleAuthSession      by remember { mutableStateOf<Pair<String, String>?>(null) }
     var isLoadingGoogleAuth    by remember { mutableStateOf(false) }
     var googleAuthError        by remember { mutableStateOf<String?>(null) }
@@ -202,7 +203,13 @@ fun MonitorScreen(
     val hasUsableToken = accessTokenStatus == AccessTokenStatus.SAVED || accessTokenStatus == AccessTokenStatus.WORKING
     val needsSignIn = usesCloud && !isConnected && cloudEmail.isBlank() && !hasUsableToken &&
         authState.status != AuthStatus.SIGNED_IN
-    val timerFinishEpochMs = state.timerMinutes?.let { System.currentTimeMillis() + it * 60_000L }
+    val minAlarmArmed by vm.minAlarmArmed.collectAsState()
+    val isRunning = state.status == AnovaStatus.RUNNING
+    // Only a running timer has a finish time (an idle cooker's leftover timer doesn't).
+    val timerFinishEpochMs = state.timerMinutes?.takeIf { isRunning && isConnected && it > 0 }
+        ?.let { System.currentTimeMillis() + it * 60_000L }
+    // The cooker itself is off the cloud (socket fine): commands would go nowhere.
+    val cookerOffline = isConnected && state.deviceOnline == false
 
     Scaffold(
         topBar = {
@@ -269,15 +276,15 @@ fun MonitorScreen(
                 timerMinutes = state.timerMinutes,
                 lastUpdated = state.lastUpdated,
                 isConnected = isConnected,
-                onTempClick = { if (isConnected) showTempEditDialog = true },
-                onTimerClick = { if (isConnected) showTimerEditDialog = true }
+                onTempClick = { if (isConnected && !cookerOffline) showTempEditDialog = true },
+                onTimerClick = { if (isConnected && !cookerOffline) showTimerEditDialog = true }
             )
 
             // Finishes row
             if (timerFinishEpochMs != null) {
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "Finishes ${formatFinishDate(timerFinishEpochMs)}",
+                    "Finishes ${formatFinishDate(timerFinishEpochMs, is24h)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = DC_TextDim,
                     fontWeight = FontWeight.SemiBold
@@ -301,9 +308,12 @@ fun MonitorScreen(
                 Spacer(Modifier.height(8.dp))
             }
 
-            // Threshold breach warning
-            val minV = thresholds.minTempEnabled && state.currentTemp != null && state.currentTemp!! <= thresholds.minTemp
-            val maxV = thresholds.maxTempEnabled && state.currentTemp != null && state.currentTemp!! >= thresholds.maxTemp
+            // Threshold breach warning — the same conditions as the alarm itself: min only once
+            // the cook is up to temperature (not during heat-up), nothing on stale readings.
+            val cur = state.currentTemp
+            val minV = isConnected && isRunning && minAlarmArmed && thresholds.minTempEnabled &&
+                thresholds.minTemp > 0f && cur != null && cur <= thresholds.minTemp
+            val maxV = isConnected && thresholds.maxTempEnabled && cur != null && cur >= thresholds.maxTemp
             if (minV || maxV) {
                 Row(
                     modifier = Modifier
@@ -334,9 +344,14 @@ fun MonitorScreen(
                         .padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    if (cookerOffline) {
+                        Text("The cooker is offline (no power or Wi-Fi) — controls are paused until it's back.",
+                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                    }
                     CookControls(
                         status = state.status,
                         pending = cookCommandPending,
+                        enabled = !cookerOffline,
                         onStart = { vm.startCook() },
                         onStop = { vm.stopCook() },
                         onUpdate = { showSetDialog = true }
@@ -470,9 +485,12 @@ fun MonitorScreen(
                         ?: "Invalid refresh token — re-authenticate via the HTML page."
                 }
             },
+            onUseAutoMode = { vm.setConnectionMode(ConnectionMode.AUTO); showConnectionSettings = false },
             onSave = { ip, email, password, localMs, remoteMs ->
                 vm.saveLocalSettings(ip, localMs)
-                if (email.isNotBlank()) vm.saveCloudSettings(email, password, remoteMs)
+                // Always save: the poll interval applies to the token too, and clearing the
+                // email (to use Google sign-in instead) must stick.
+                vm.saveCloudSettings(email, password, remoteMs)
             },
             onDismiss = { showConnectionSettings = false }
         )
@@ -899,6 +917,7 @@ private fun AlertStrip(
 private fun CookControls(
     status: AnovaStatus,
     pending: Boolean,
+    enabled: Boolean = true,
     onStart: () -> Unit,
     onStop: () -> Unit,
     onUpdate: () -> Unit
@@ -919,7 +938,7 @@ private fun CookControls(
                 disabledContainerColor = Color(0xFF1A3D1A),
                 disabledContentColor   = Color(0xFF4A7A4A)
             ),
-            enabled = !isRunning && !pending
+            enabled = enabled && !isRunning && !pending
         ) {
             if (pending && !isRunning) {
                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF4A7A4A))
@@ -939,7 +958,7 @@ private fun CookControls(
                 disabledContainerColor = Color(0xFF3D1A1A),
                 disabledContentColor   = Color(0xFF7A4A4A)
             ),
-            enabled = isRunning && !pending
+            enabled = enabled && isRunning && !pending
         ) {
             if (pending && isRunning) {
                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF7A4A4A))
@@ -951,6 +970,7 @@ private fun CookControls(
         // Set target temp + timer
         OutlinedButton(
             onClick = onUpdate,
+            enabled = enabled,
             modifier = Modifier.weight(1f).height(52.dp),
             shape  = RoundedCornerShape(16.dp),
             border = BorderStroke(1.dp, DC_Track),
@@ -1277,6 +1297,8 @@ private val ActiveTransport.displayName get() = when (this) {
 }
 
 private val hhmm       = SimpleDateFormat("HH:mm", Locale.getDefault())
-private val finishFmt  = SimpleDateFormat("EEE d MMM · HH:mm", Locale.getDefault())
+private val finishFmt24 = SimpleDateFormat("EEE d MMM · HH:mm", Locale.getDefault())
+private val finishFmt12 = SimpleDateFormat("EEE d MMM · h:mm a", Locale.getDefault())
 private fun formatHHmm(millis: Long): String = hhmm.format(Date(millis))
-private fun formatFinishDate(millis: Long): String = finishFmt.format(Date(millis))
+private fun formatFinishDate(millis: Long, is24h: Boolean): String =
+    (if (is24h) finishFmt24 else finishFmt12).format(Date(millis))

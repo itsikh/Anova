@@ -51,6 +51,7 @@ See `docs/anova-cloud-connection.md` → "Official API first".
 - [x] If device unreachable at scheduled time: retry on a configurable interval
 - [x] Alert the user if device remains unreachable after retries (respects the *Schedule failed* toggle)
 - [x] One-time schedules only (no recurrence)
+- [x] A schedule being executed shows *Running…* and can't be edited meanwhile; editing or deleting it during retries cancels that run. If the app had to connect just for a schedule and nothing is cooking afterwards, it disconnects again
 - [x] Schedule list: view, edit, delete upcoming schedules; past entries show Done / Failed / Missed with the reason (kept 30 days)
 
 ### 3.3 History
@@ -84,8 +85,19 @@ See `docs/anova-cloud-connection.md` → "Official API first".
 | Scheduled command failed | On |
 | Cook started (detected remotely) | Off |
 
+#### When each event alert fires
+- **Cook finished** — the cook went idle within ~2 min of its timer's end (the end time is tracked continuously, so infrequent pushes don't matter); if a change from this app was just made, it's confirmed 30 s later first
+- **Cook stopped** — went idle early, not by this app, and still idle 30 s later (a brief idle while a temperature/timer change restarts the cook over the official API is never announced). A Stop from this app (button, notification, schedule) never alerts
+- **Target reached** — once per cook and target; water hovering around the setpoint doesn't re-alert, and a cook already at temperature when first seen (e.g. after a reconnect) doesn't alert
+- **Device offline** — the connection is still down after all silent retries, *or* the cooker itself reports offline (no power / Wi-Fi) for 90 s during a cook; cleared automatically when it's back
+- **Cook started** — only starts not made by this app (button, preset, schedule, or a temperature/timer change)
+- **Access token rejected** — once per token (an hourly re-try of the same token doesn't re-alert); "sign-in expired" only when no working token
+- Stale alerts are removed when no longer true (e.g. "finished"/"target reached" when a new cook starts, "offline" on reconnect)
+
 #### Alert behaviour
-- All alerts: loud heads-up notification
+- All alerts: loud heads-up notification (expanded text for long messages)
+- The alarm sound is played only if notifications — and that alert category — are enabled; swiping the alert away or opening the app stops it
+- Vibration on/off uses its own notification channel per setting, so changes made in system notification settings are kept
 - The persistent cook notification is the normal channel
 
 ### 3.5 Home Screen Widget
@@ -100,11 +112,11 @@ See `docs/anova-cloud-connection.md` → "Official API first".
 |---|---|---|
 | Temperature unit | Celsius | Toggle C / F |
 | App theme | Dark | System / Light / Dark |
-| History sample interval | 60 min | 1 min – 24 h |
+| History sample interval | 60 min | 1 min / 5 min / 30 min / 1 h / 24 h |
 | History retention | 30 days | 7 / 14 / 30 / 60 / 90 days |
 | Background poll interval | 30 s | 10 s – 5 min (cloud transport) |
-| Schedule retry interval | 60 s | How often to retry an unreachable device |
-| Schedule max retries | 5 | After this, show "unreachable" alert |
+| Schedule retry interval | 60 s | 30 s / 1 / 2 / 5 min — how often to retry an unreachable device |
+| Schedule max retries | 5 | 0 / 3 / 5 / 10 — after this, show "unreachable" alert |
 | Alert: cook finished | On | |
 | Alert: temp reached target | On | |
 | Alert: device offline | On | |

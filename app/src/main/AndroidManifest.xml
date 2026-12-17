@@ -90,6 +90,7 @@
             <intent-filter>
                 <action android:name="com.template.app.ACTION_STOP_COOK" />
                 <action android:name="com.template.app.ACTION_ADD_HOUR" />
+                <action android:name="com.template.app.ACTION_STOP_SOUND" />
             </intent-filter>
         </receiver>
 

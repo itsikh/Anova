@@ -6,7 +6,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.text.format.DateFormat
 import com.template.app.anova.AnovaRepository
+import com.template.app.anova.AnovaStatus
+import com.template.app.anova.ConnectionState
 import com.template.app.anova.AnovaSettings
 import com.template.app.logging.AppLogger
 import com.template.app.notifications.AnovaAlertManager
@@ -26,6 +29,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -79,6 +83,13 @@ class AnovaScheduler @Inject constructor(
     /** True while due schedules are being executed (the service must stay alive). */
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
+    @Volatile private var startedCookThisRun = false
+    @Volatile private var stoppedCookThisRun = false
+
+    private val _runningId = MutableStateFlow<Long?>(null)
+    /** The schedule being executed right now (connecting / retrying), if any. */
+    val runningId: StateFlow<Long?> = _runningId.asStateFlow()
+
     // ── Public API ────────────────────────────────────────────────────────────
 
     /** Exact alarms allowed? If not, schedules may fire several minutes late. */
@@ -129,10 +140,15 @@ class AnovaScheduler @Inject constructor(
     fun runDue(): Job = scope.launch {
         runMutex.withLock {
             _busy.value = true
+            // Whether we had to open the connection ourselves (the user wasn't connected).
+            val wasDisconnected = repository.deviceState.value.connectionState == ConnectionState.DISCONNECTED
+            startedCookThisRun = false
+            stoppedCookThisRun = false
             try {
                 while (true) {
                     val next = scheduleDao.getDueSchedules(System.currentTimeMillis()).firstOrNull() ?: break
-                    try {
+                    _runningId.value = next.id
+                    val handled = try {
                         execute(next)
                     } catch (e: CancellationException) {
                         throw e
@@ -140,30 +156,57 @@ class AnovaScheduler @Inject constructor(
                         // Never leave the entry PENDING (it would be picked again forever, or
                         // later shown as "missed") and never crash the process.
                         AppLogger.e(TAG, "Schedule id=${next.id} crashed: ${e.message}")
-                        val marked = runCatching {
-                            scheduleDao.markFinished(next.id, ScheduleEntry.STATUS_FAILED, "Internal error: ${e.message}")
-                        }
-                        if (marked.isFailure) break
+                        runCatching {
+                            scheduleDao.markFinished(next.id, next.scheduledAtMs, ScheduleEntry.STATUS_FAILED, "Internal error: ${e.message}")
+                        }.isSuccess
                     }
+                    // Not finished (e.g. not due after all): don't spin on the same row.
+                    if (!handled) break
                 }
             } finally {
+                _runningId.value = null
                 _busy.value = false
             }
+            if (wasDisconnected) closeIfOpenedForNothing()
         }
+    }
+
+    /**
+     * The scheduler connected only to send its command. If nothing is cooking now and the
+     * user hadn't chosen to stay connected, drop the connection again instead of keeping a
+     * foreground service running for nothing. A started cook stays monitored.
+     */
+    private suspend fun closeIfOpenedForNothing() {
+        // A cook we just started must be monitored — its state push may not have arrived yet.
+        if (startedCookThisRun) return
+        if (repository.deviceState.value.connectionState == ConnectionState.DISCONNECTED) return
+        if (stoppedCookThisRun) {
+            // Give the cooker's "idle" push a moment to arrive before judging.
+            withTimeoutOrNull(20_000L) { repository.deviceState.first { it.status != AnovaStatus.RUNNING } }
+        }
+        val state = repository.deviceState.value
+        if (state.connectionState == ConnectionState.DISCONNECTED) return
+        if (state.status == AnovaStatus.RUNNING) return
+        if (settings.autoReconnectOnBoot.first()) return
+        AppLogger.i(TAG, "Closing the connection opened for a schedule (no cook running)")
+        repository.disconnect(forget = false)
     }
 
     // ── Execution ─────────────────────────────────────────────────────────────
 
-    private suspend fun execute(entry: ScheduleEntry) {
+    /** Run [entry]; returns true once it is finished (done / failed / missed / gone). */
+    private suspend fun execute(entry: ScheduleEntry): Boolean {
         val now = System.currentTimeMillis()
         val label = describe(entry)
         when (ScheduleRules.decide(entry.scheduledAtMs, now)) {
-            ScheduleRules.Decision.NOT_DUE -> return
+            ScheduleRules.Decision.NOT_DUE -> return false
             ScheduleRules.Decision.MISSED -> {
                 AppLogger.w(TAG, "Schedule id=${entry.id} missed (${(now - entry.scheduledAtMs) / 60_000} min late)")
-                scheduleDao.markFinished(entry.id, ScheduleEntry.STATUS_MISSED, "Phone was off or the app couldn't run at the scheduled time")
-                notifyFailure(entry.id, "Scheduled ${entry.type.lowercase()} missed", "$label didn't run — the phone was off or the app was stopped at that time.")
-                return
+                scheduleDao.markFinished(entry.id, entry.scheduledAtMs, ScheduleEntry.STATUS_MISSED,
+                    "Skipped — it was more than ${ScheduleRules.MISSED_GRACE_MS / 60_000} min late (phone off or app stopped)")
+                notifyFailure(entry.id, "Scheduled ${entry.type.lowercase()} missed",
+                    "${label.replaceFirstChar { it.uppercase() }} didn't run — the phone was off or the app was stopped then. It was skipped rather than run late.")
+                return true
             }
             ScheduleRules.Decision.RUN -> Unit
         }
@@ -178,45 +221,67 @@ class AnovaScheduler @Inject constructor(
                 AppLogger.w(TAG, "Schedule id=${entry.id} retry $attempt/$maxRetries in ${retryMs / 1000}s")
                 delay(retryMs)
             }
+            // The user may have edited or deleted it while we were retrying.
+            if (!stillSame(entry)) {
+                AppLogger.i(TAG, "Schedule id=${entry.id} changed or deleted while running — dropping this run")
+                return true
+            }
             if (!repository.ensureConnected(timeoutMs = 45_000L)) {
                 lastError = repository.deviceState.value.connectionError ?: "Couldn't connect to the cooker"
                 continue
             }
+            if (!stillSame(entry)) return true
             val ok = when (entry.type) {
                 ScheduleEntry.TYPE_START -> repository.startCook(entry.targetTemp, entry.timerSeconds)
                 ScheduleEntry.TYPE_STOP  -> repository.stopCook()
                 else -> { lastError = "Unknown schedule type ${entry.type}"; break }
             }
             if (ok) {
+                if (entry.type == ScheduleEntry.TYPE_START) startedCookThisRun = true else stoppedCookThisRun = true
                 AppLogger.i(TAG, "Schedule id=${entry.id} done on attempt ${attempt + 1}")
-                scheduleDao.markFinished(entry.id, ScheduleEntry.STATUS_DONE, null)
-                return
+                scheduleDao.markFinished(entry.id, entry.scheduledAtMs, ScheduleEntry.STATUS_DONE, null)
+                alertManager.cancel(failureNotificationId(entry.id))
+                return true
             }
-            lastError = "The cooker didn't accept the command"
+            lastError = repository.lastCommandError ?: "The cooker didn't accept the command"
         }
 
         AppLogger.e(TAG, "Schedule id=${entry.id} failed: $lastError")
-        scheduleDao.markFinished(entry.id, ScheduleEntry.STATUS_FAILED, lastError)
-        notifyFailure(entry.id, "Schedule failed", "Could not ${entry.type.lowercase()} the cooker ($label): $lastError.")
+        val marked = scheduleDao.markFinished(entry.id, entry.scheduledAtMs, ScheduleEntry.STATUS_FAILED, lastError)
+        if (marked > 0) {
+            notifyFailure(entry.id, "Schedule failed",
+                "Could not ${entry.type.lowercase()} the cooker (${label}): ${lastError.trimEnd('.')}.")
+        }
+        return true
     }
+
+    /** True if [entry] is still pending with the same time (not edited or deleted). */
+    private suspend fun stillSame(entry: ScheduleEntry): Boolean {
+        val cur = scheduleDao.getById(entry.id) ?: return false
+        return cur.isPending && cur.scheduledAtMs == entry.scheduledAtMs && cur.type == entry.type
+    }
+
+    private fun failureNotificationId(id: Long) = AnovaAlertManager.NOTIFICATION_ID_SCHED_FAIL_BASE + (id % 1000).toInt()
 
     private suspend fun notifyFailure(id: Long, title: String, message: String) {
         if (settings.alertScheduleFailed.first()) {
-            alertManager.postEventAlert(title, message,
-                AnovaAlertManager.NOTIFICATION_ID_SCHED_FAIL_BASE + (id % 1000).toInt())
+            alertManager.postEventAlert(title, message, failureNotificationId(id))
         }
     }
 
-    private fun describe(entry: ScheduleEntry): String =
-        "${entry.type.lowercase()} at ${SimpleDateFormat("EEE HH:mm", Locale.getDefault()).format(Date(entry.scheduledAtMs))}"
+    private fun describe(entry: ScheduleEntry): String {
+        val pattern = if (DateFormat.is24HourFormat(context)) "EEE HH:mm" else "EEE h:mm a"
+        return "${entry.type.lowercase()} at ${SimpleDateFormat(pattern, Locale.getDefault()).format(Date(entry.scheduledAtMs))}"
+    }
 
     // ── Alarms ────────────────────────────────────────────────────────────────
 
-    private fun startServiceToRun() {
-        try {
+    private fun startServiceToRun(): Job? {
+        return try {
             context.startForegroundService(
                 Intent(context, AnovaMonitorService::class.java).setAction(AnovaMonitorService.ACTION_RUN_SCHEDULES)
             )
+            null
         } catch (e: Exception) {
             // Background-start restrictions: run directly; the process may still be alive.
             AppLogger.w(TAG, "Couldn't start service for schedules (${e.message}) — running inline")
@@ -248,8 +313,11 @@ class AnovaScheduler @Inject constructor(
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
-    /** Called by the receiver when an alarm fires. */
-    internal fun onAlarm() = startServiceToRun()
+    /**
+     * Called by the receiver when an alarm fires. Returns the inline run if the service
+     * couldn't be started (so the receiver can keep the process up a little longer).
+     */
+    internal fun onAlarm(): Job? = startServiceToRun()
 }
 
 @AndroidEntryPoint
@@ -257,9 +325,18 @@ class ScheduleAlarmReceiver : BroadcastReceiver() {
     @Inject lateinit var scheduler: AnovaScheduler
 
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == ACTION_SCHEDULE_FIRE) {
-            AppLogger.i(TAG, "Schedule alarm fired")
-            scheduler.onAlarm()
+        if (intent.action != ACTION_SCHEDULE_FIRE) return
+        AppLogger.i(TAG, "Schedule alarm fired")
+        val inline = scheduler.onAlarm() ?: return
+        // No foreground service: hold the broadcast open (bounded) so the process isn't
+        // frozen the moment this returns, giving the inline run a chance to finish.
+        val pending = goAsync()
+        receiverScope.launch {
+            try { withTimeoutOrNull(9_000L) { inline.join() } } finally { pending.finish() }
         }
+    }
+
+    private companion object {
+        val receiverScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     }
 }

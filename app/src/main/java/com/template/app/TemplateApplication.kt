@@ -47,10 +47,9 @@ class TemplateApplication : Application() {
             }
         )
 
-        // Delete + recreate alert channels on startup to apply vibration preference.
-        // Sound is no longer stored in the channel; it's played directly via RingtoneManager.
+        // Alert channels for the vibration preference (idempotent; keeps user channel tweaks).
         val savedVibrate = runBlocking { anovaSettings.alertVibrate.first() }
-        alertManager.recreateAlertChannels(soundUri = null, vibrate = savedVibrate)
+        alertManager.ensureAlertChannels(vibrate = savedVibrate)
 
         // Re-arm schedule alarms on every process start (cheap, idempotent) so a schedule
         // survives reboots, force-stops and updates even if the boot broadcast was missed.

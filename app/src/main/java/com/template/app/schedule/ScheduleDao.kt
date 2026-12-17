@@ -36,8 +36,12 @@ interface ScheduleDao {
     @Query("SELECT * FROM schedules WHERE isPending = 1 AND scheduledAtMs <= :nowMs ORDER BY scheduledAtMs ASC")
     suspend fun getDueSchedules(nowMs: Long): List<ScheduleEntry>
 
-    @Query("UPDATE schedules SET isPending = 0, status = :status, resultMessage = :message WHERE id = :id")
-    suspend fun markFinished(id: Long, status: String, message: String?)
+    /**
+     * Finish a pending run. Only matches the row as it was when the run began: if the user
+     * edited (re-timed) or deleted it meanwhile, nothing is overwritten. Returns rows changed.
+     */
+    @Query("UPDATE schedules SET isPending = 0, status = :status, resultMessage = :message WHERE id = :id AND isPending = 1 AND scheduledAtMs = :scheduledAtMs")
+    suspend fun markFinished(id: Long, scheduledAtMs: Long, status: String, message: String?): Int
 
     @Query("DELETE FROM schedules WHERE scheduledAtMs < :beforeMs AND isPending = 0")
     suspend fun purgeOld(beforeMs: Long)

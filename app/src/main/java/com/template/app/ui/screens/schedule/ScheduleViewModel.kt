@@ -40,4 +40,7 @@ class ScheduleViewModel @Inject constructor(
     }
 
     fun delete(entry: ScheduleEntry) = scheduler.delete(entry)
+
+    /** The schedule being executed right now (connecting / retrying), if any. */
+    val runningId: StateFlow<Long?> = scheduler.runningId
 }

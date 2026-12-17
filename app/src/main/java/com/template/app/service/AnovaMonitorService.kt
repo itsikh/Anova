@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.ServiceCompat
 import com.template.app.anova.AnovaRepository
+import com.template.app.anova.AnovaSettings
 import com.template.app.anova.AnovaStatus
 import com.template.app.anova.ConnectionState
 import com.template.app.logging.AppLogger
@@ -21,6 +22,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -50,6 +52,7 @@ class AnovaMonitorService : Service() {
     @Inject lateinit var alertManager: AnovaAlertManager
     @Inject lateinit var repository: AnovaRepository
     @Inject lateinit var scheduler: AnovaScheduler
+    @Inject lateinit var settings: AnovaSettings
 
     private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var stateJob: Job? = null
@@ -75,6 +78,16 @@ class AnovaMonitorService : Service() {
 
         if (intent?.getBooleanExtra(EXTRA_AUTO_CONNECT, false) == true) {
             repository.connect()
+        } else if (intent == null) {
+            // START_STICKY restart after the system killed the process (often mid-cook): the
+            // new process has no connection. Reconnect if the user wanted to stay connected.
+            serviceScope.launch {
+                if (settings.autoReconnectOnBoot.first() &&
+                    repository.deviceState.value.connectionState == ConnectionState.DISCONNECTED) {
+                    AppLogger.i(TAG, "Service restarted by the system — reconnecting")
+                    repository.connect()
+                }
+            }
         }
         if (intent?.action == ACTION_RUN_SCHEDULES) {
             AppLogger.i(TAG, "Running due schedules")

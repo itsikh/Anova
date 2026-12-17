@@ -1,5 +1,7 @@
 package com.template.app.security
 
+import android.os.Build
+import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
@@ -56,6 +58,21 @@ object BiometricHelper {
         onSuccess: () -> Unit,
         onError: (String) -> Unit
     ) {
+        // BIOMETRIC_STRONG | DEVICE_CREDENTIAL is only supported from Android 11; on 9–10 the
+        // builder throws. WEAK | DEVICE_CREDENTIAL works on every supported version.
+        val authenticators = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+            Authenticators.BIOMETRIC_STRONG or Authenticators.DEVICE_CREDENTIAL
+        else
+            Authenticators.BIOMETRIC_WEAK or Authenticators.DEVICE_CREDENTIAL
+
+        // No screen lock / biometrics set up: there is nothing to authenticate against. The
+        // caller has already asked for confirmation, so let the action through rather than
+        // silently doing nothing.
+        if (BiometricManager.from(activity).canAuthenticate(authenticators) != BiometricManager.BIOMETRIC_SUCCESS) {
+            onSuccess()
+            return
+        }
+
         val executor = ContextCompat.getMainExecutor(activity)
 
         val biometricPrompt = BiometricPrompt(
@@ -76,12 +93,15 @@ object BiometricHelper {
             }
         )
 
-        val promptInfo = BiometricPrompt.PromptInfo.Builder()
-            .setTitle(title)
-            .setSubtitle(subtitle)
-            .setAllowedAuthenticators(Authenticators.BIOMETRIC_STRONG or Authenticators.DEVICE_CREDENTIAL)
-            .build()
-
-        biometricPrompt.authenticate(promptInfo)
+        try {
+            val promptInfo = BiometricPrompt.PromptInfo.Builder()
+                .setTitle(title)
+                .setSubtitle(subtitle)
+                .setAllowedAuthenticators(authenticators)
+                .build()
+            biometricPrompt.authenticate(promptInfo)
+        } catch (e: IllegalArgumentException) {
+            onError(e.message ?: "Authentication unavailable")
+        }
     }
 }

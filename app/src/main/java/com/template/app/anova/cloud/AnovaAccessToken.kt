@@ -50,21 +50,54 @@ class AnovaAccessToken @Inject constructor(
             return "This token looks incomplete — copy the whole token from the Anova Oven app and paste it again."
         }
         secureKeyManager.saveKey(KEY, token)
+        generation++
         _status.value = AccessTokenStatus.SAVED
         return null
     }
 
     fun clear() {
         secureKeyManager.deleteKey(KEY)
+        generation++
         _status.value = AccessTokenStatus.NOT_SET
     }
 
-    fun markWorking() { if (load() != null) _status.value = AccessTokenStatus.WORKING }
-    fun markRejected() { if (load() != null) _status.value = AccessTokenStatus.REJECTED }
+    /** Incremented whenever the user saves or removes a token (so alerts fire once per token). */
+    @Volatile var generation = 0L
+        private set
+    @Volatile private var rejectedAtMs = 0L
 
-    /** Give a previously rejected token another chance (user explicitly reconnected). */
-    fun retryRejected() {
-        if (_status.value == AccessTokenStatus.REJECTED) _status.value = AccessTokenStatus.SAVED
+    fun markWorking() {
+        if (load() == null) return
+        _status.value = AccessTokenStatus.WORKING
+        // It works again: a later rejection is news.
+        runCatching { secureKeyManager.deleteKey(KEY_ALERTED) }
+    }
+
+    /**
+     * True the first time a rejection of the current token should be announced — kept across
+     * process restarts (each new process retries the token), so it is once per token.
+     */
+    fun claimRejectionAlert(): Boolean {
+        val fp = load()?.let { fingerprint(it) } ?: return false
+        return try {
+            if (secureKeyManager.getKey(KEY_ALERTED) == fp) false
+            else { secureKeyManager.saveKey(KEY_ALERTED, fp); true }
+        } catch (e: Exception) {
+            true
+        }
+    }
+    fun markRejected() {
+        if (load() == null) return
+        rejectedAtMs = System.currentTimeMillis()
+        _status.value = AccessTokenStatus.REJECTED
+    }
+
+    /** Give a rejected token another chance once it was rejected more than [olderThanMs] ago. */
+    fun retryRejected(olderThanMs: Long = 0L) {
+        if (_status.value == AccessTokenStatus.REJECTED &&
+            System.currentTimeMillis() - rejectedAtMs >= olderThanMs) {
+            _status.value = AccessTokenStatus.SAVED
+        }
     }
 
     private fun load(): String? = try {
@@ -75,6 +108,8 @@ class AnovaAccessToken @Inject constructor(
 
     companion object {
         private const val KEY = "anova_personal_access_token"
+        /** Fingerprint of the token whose rejection was already announced. */
+        private const val KEY_ALERTED = "anova_pat_rejection_alerted"
 
         /** First 8 hex chars of SHA-256 — identifies a token in logs without revealing it. */
         fun fingerprint(token: String): String =

@@ -11,10 +11,12 @@ import android.media.RingtoneManager
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import com.template.app.AppConfig
 import com.template.app.MainActivity
 import com.template.app.R
 import com.template.app.anova.AnovaSettings
+import com.template.app.logging.AppLogger
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,8 +34,10 @@ class AnovaAlertManager @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** Cached sound URI from user settings. Updated via a background collector. */
-    private var cachedSoundUri: String? = null
-    private var activeRingtone: Ringtone? = null
+    @Volatile private var cachedSoundUri: String? = null
+    @Volatile private var activeRingtone: Ringtone? = null
+    /** Vibration preference — picks which of the two alert-channel variants is used. */
+    @Volatile private var vibrate = true
 
     init {
         scope.launch {
@@ -54,9 +58,14 @@ class AnovaAlertManager @Inject constructor(
         const val NOTIFICATION_ID_ACTION_FAIL = 1010
         /** Schedule failures use this base + (schedule id % 1000) so several don't overwrite each other. */
         const val NOTIFICATION_ID_SCHED_FAIL_BASE = 2000
+        private const val STOP_SOUND_REQUEST = 3000
+        private const val VIBRATE_SUFFIX = "_v2_vibrate"
+        private const val QUIET_SUFFIX = "_v2_quiet"
 
         const val ACTION_STOP_COOK  = "com.template.app.ACTION_STOP_COOK"
         const val ACTION_ADD_HOUR   = "com.template.app.ACTION_ADD_HOUR"
+        /** Sent when an alert is swiped away: stop its sound. */
+        const val ACTION_STOP_SOUND = "com.template.app.ACTION_STOP_SOUND"
 
         /**
          * AudioAttributes used when playing alert sounds directly via RingtoneManager.
@@ -73,13 +82,26 @@ class AnovaAlertManager @Inject constructor(
      * Plays the user's chosen alert sound via RingtoneManager on STREAM_ALARM,
      * which bypasses silent mode, DND, and mute on all Android OEMs.
      */
-    private fun playAlertSound() {
+    private fun playAlertSound(channelId: String) {
+        // The sound bypasses the notification system, so honour its switches here: if the
+        // user turned off notifications, or this kind of alert, it must stay silent too.
+        if (!canAlertOn(channelId)) {
+            AppLogger.i("AnovaAlertManager", "Alert sound skipped — notifications or channel off")
+            return
+        }
         activeRingtone?.stop()
         val uri = cachedSoundUri?.let { Uri.parse(it) } ?: Settings.System.DEFAULT_ALARM_ALERT_URI
         val ringtone = RingtoneManager.getRingtone(context, uri) ?: return
         ringtone.audioAttributes = ALARM_AUDIO
         activeRingtone = ringtone
         ringtone.play()
+    }
+
+    /** True if notifications are allowed for the app and [channelId] is not turned off. */
+    private fun canAlertOn(channelId: String): Boolean {
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+        val ch = nm.getNotificationChannel(channelId) ?: return true
+        return ch.importance != NotificationManager.IMPORTANCE_NONE
     }
 
     /** Stop an alarm sound that is still playing (alarm tones can run for a long time). */
@@ -130,33 +152,40 @@ class AnovaAlertManager @Inject constructor(
     // ── Threshold alerts (alarm channel — bypasses DND + hardware silent) ──────
 
     fun postTempAlert(message: String, notificationId: Int) {
-        val n = NotificationCompat.Builder(context, AppConfig.NOTIFICATION_CHANNEL_ALARM)
+        val channel = alarmChannelId()
+        val n = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("Anova Temperature Alert")
             .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setContentIntent(tapIntent(notificationId))
+            .setDeleteIntent(broadcastIntent(ACTION_STOP_SOUND, STOP_SOUND_REQUEST))
             .setAutoCancel(true)
             .build()
         nm.notify(notificationId, n)
-        playAlertSound()
+        playAlertSound(channel)
     }
 
     // ── Event alerts (cook finished, offline, started — also bypasses DND) ────
 
     fun postEventAlert(title: String, message: String, notificationId: Int) {
-        val n = NotificationCompat.Builder(context, AppConfig.NOTIFICATION_CHANNEL_ALERTS)
+        val channel = alertsChannelId()
+        val n = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
             .setContentText(message)
+            // Messages like "token rejected" are longer than one line.
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setContentIntent(tapIntent(notificationId))
+            .setDeleteIntent(broadcastIntent(ACTION_STOP_SOUND, STOP_SOUND_REQUEST))
             .setAutoCancel(true)
             .build()
         nm.notify(notificationId, n)
-        playAlertSound()
+        playAlertSound(channel)
     }
 
     fun cancel(notificationId: Int) = nm.cancel(notificationId)
@@ -168,21 +197,33 @@ class AnovaAlertManager @Inject constructor(
 
     // ── Channel management ────────────────────────────────────────────────────
 
+    private fun alarmChannelId() = AppConfig.NOTIFICATION_CHANNEL_ALARM + if (vibrate) VIBRATE_SUFFIX else QUIET_SUFFIX
+    private fun alertsChannelId() = AppConfig.NOTIFICATION_CHANNEL_ALERTS + if (vibrate) VIBRATE_SUFFIX else QUIET_SUFFIX
+
     /**
-     * Deletes and recreates both alert channels with the given vibration setting.
-     * Sound is no longer stored in the channel — it's played directly via RingtoneManager
-     * (see [playAlertSound]) so OEM channel-sound overrides cannot interfere.
+     * Make sure the alert channels for the [vibrate] preference exist.
+     *
+     * A channel's vibration can't be changed once created, and deleting + recreating the same
+     * ID brings back its old settings (and wiped any change the user made in system settings
+     * on every app start). So each preference gets its own channel ID: creating an existing
+     * one is a no-op that keeps the user's tweaks, and only the unused variant is removed.
+     * Sound is not in the channel — it's played directly via RingtoneManager (see
+     * [playAlertSound]) so OEM channel-sound overrides cannot interfere.
      */
-    fun recreateAlertChannels(soundUri: String?, vibrate: Boolean) {
-        nm.deleteNotificationChannel(AppConfig.NOTIFICATION_CHANNEL_ALARM)
-        nm.deleteNotificationChannel(AppConfig.NOTIFICATION_CHANNEL_ALERTS)
-        createAlarmChannel(vibrate)
-        createAlertsChannel(vibrate)
+    fun ensureAlertChannels(vibrate: Boolean) {
+        this.vibrate = vibrate
+        createAlarmChannel(alarmChannelId(), vibrate)
+        createAlertsChannel(alertsChannelId(), vibrate)
+        val unused = if (vibrate) QUIET_SUFFIX else VIBRATE_SUFFIX
+        listOf(
+            AppConfig.NOTIFICATION_CHANNEL_ALARM, AppConfig.NOTIFICATION_CHANNEL_ALERTS,   // pre-versioned IDs
+            AppConfig.NOTIFICATION_CHANNEL_ALARM + unused, AppConfig.NOTIFICATION_CHANNEL_ALERTS + unused
+        ).forEach { id -> if (nm.getNotificationChannel(id) != null) nm.deleteNotificationChannel(id) }
     }
 
-    fun createAlarmChannel(vibrate: Boolean) {
+    private fun createAlarmChannel(id: String, vibrate: Boolean) {
         nm.createNotificationChannel(
-            NotificationChannel(AppConfig.NOTIFICATION_CHANNEL_ALARM, "Temperature Alerts", NotificationManager.IMPORTANCE_HIGH).apply {
+            NotificationChannel(id, "Temperature Alerts", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "Critical temperature threshold alerts — sounds even in Silent, DND, and Mute modes"
                 setBypassDnd(true)
                 setSound(null, null)  // Sound played separately via RingtoneManager on STREAM_ALARM
@@ -191,10 +232,10 @@ class AnovaAlertManager @Inject constructor(
         )
     }
 
-    fun createAlertsChannel(vibrate: Boolean) {
+    private fun createAlertsChannel(id: String, vibrate: Boolean) {
         nm.createNotificationChannel(
-            NotificationChannel(AppConfig.NOTIFICATION_CHANNEL_ALERTS, "Anova Events", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "Cook finished, device offline, cook started — sounds even in Silent, DND, and Mute modes"
+            NotificationChannel(id, "Anova Events", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Cook finished, target reached, offline, sign-in problems — sounds even in Silent, DND, and Mute modes"
                 setBypassDnd(true)
                 setSound(null, null)  // Sound played separately via RingtoneManager on STREAM_ALARM
                 enableVibration(vibrate)

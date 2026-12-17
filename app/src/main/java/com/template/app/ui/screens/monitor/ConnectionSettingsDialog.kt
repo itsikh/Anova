@@ -62,6 +62,8 @@ fun ConnectionSettingsDialog(
     onSaveAccessToken: ((String) -> String?)? = null,
     onRemoveAccessToken: (() -> Unit)? = null,
     onSeedRefreshToken: ((token: String, email: String?) -> Unit)? = null,
+    /** Switch the connection mode (shown when a local-only mode is set). */
+    onUseAutoMode: (() -> Unit)? = null,
     onSave: (ip: String, email: String, password: String, localMs: Long, remoteMs: Long) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -262,15 +264,29 @@ fun ConnectionSettingsDialog(
                 }
 
                 if (!needsCloud) {
-                    Text("Cloud mode is recommended for the Anova Precision Cooker 3. Switch to Auto or Cloud mode above.",
+                    Text("This app is set to a local-only connection. Auto mode (cloud, with the official " +
+                        "Anova API) is recommended for the Anova Precision Cooker 3.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (onUseAutoMode != null) {
+                        OutlinedButton(onClick = onUseAutoMode, modifier = Modifier.fillMaxWidth()) {
+                            Text("Use Auto mode")
+                        }
+                    }
                 }
             }
         },
         confirmButton = {
             TextButton(onClick = {
-                val remoteMs = (remotePollSec.toLongOrNull() ?: (AnovaSettings.DEFAULT_REMOTE_POLL_MS / 1000)) * 1000
-                onSave(ip.trim(), email.trim(), password, AnovaSettings.DEFAULT_LOCAL_POLL_MS, remoteMs)
+                // A token typed in but not saved with its own button: save it too, and stay
+                // open to show the problem if it's invalid.
+                if (accessTokenInput.isNotBlank() && onSaveAccessToken != null) {
+                    val err = onSaveAccessToken(accessTokenInput)
+                    if (err != null) { accessTokenError = err; return@TextButton }
+                    accessTokenInput = ""
+                }
+                val remoteSec = remotePollSec.trim().toLongOrNull()?.coerceIn(10L, 300L)
+                    ?: (currentRemotePollMs / 1000)
+                onSave(ip.trim(), email.trim(), password, currentLocalPollMs, remoteSec * 1000)
                 onDismiss()
             }) { Text("Save") }
         },

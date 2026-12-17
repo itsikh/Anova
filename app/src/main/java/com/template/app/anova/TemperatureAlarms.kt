@@ -41,6 +41,10 @@ class TemperatureAlarms @Inject constructor(
     private val _activeAlerts = MutableStateFlow<List<ActiveAlert>>(emptyList())
     val activeAlerts: StateFlow<List<ActiveAlert>> = _activeAlerts.asStateFlow()
 
+    private val _minArmed = MutableStateFlow(false)
+    /** The min alarm is live (cooking and up to temperature) — before that "below min" is just heat-up. */
+    val minArmed: StateFlow<Boolean> = _minArmed.asStateFlow()
+
     @Volatile private var loaded = false
     /** Set when the user saves thresholds before the stored ones finished loading. */
     @Volatile private var userEdited = false
@@ -82,7 +86,16 @@ class TemperatureAlarms @Inject constructor(
         }
         scope.launch { toPersist.filterNotNull().collect { persist(it) } }
         scope.launch { settings.tempUnitCelsius.collect { preferCelsius = it } }
-        scope.launch { settings.thresholdAutoPct.collect { autoPct = it } }
+        scope.launch {
+            settings.thresholdAutoPct.collect { pct ->
+                autoPct = pct
+                // Auto min follows the percentage too, not only the target.
+                synchronized(lock) {
+                    val target = lastTarget
+                    if (loaded && target != null && _thresholds.value.isAutoMin) applyAuto(target, revertToAuto = false)
+                }
+            }
+        }
     }
 
     /** Feed every device state update here (temperatures in [state].unit). */
@@ -95,8 +108,14 @@ class TemperatureAlarms @Inject constructor(
             if (targetC != null) trackTarget(targetC)
             evaluator.evaluate(currentC, targetC, state.status == AnovaStatus.RUNNING,
                 _thresholds.value, System.currentTimeMillis())
+                .also { _minArmed.value = evaluator.minArmed }
         }
         events.forEach { handle(it) }
+    }
+
+    /** The connection dropped (no readings until it is back). */
+    fun onConnectionLost() {
+        synchronized(lock) { evaluator.onConnectionLost(System.currentTimeMillis()) }
     }
 
     /** Called under [lock]. Keeps the auto min threshold tracking the target. */
