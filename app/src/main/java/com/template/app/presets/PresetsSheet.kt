@@ -48,13 +48,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 
-private val DC_Bg      = Color(0xFF191919)
-private val DC_Orange  = Color(0xFFFF6600)
-private val DC_TextPrimary = Color(0xFFEAEAEA)
-private val DC_TextDim = Color(0xFF909090)
-private val DC_TextMuted = Color(0xFF606060)
-private val DC_Track   = Color(0xFF1D1D1D)
-private val DC_Surface = Color(0xFF242424)
+private val DC_Bg      = com.template.app.ui.theme.Night.Panel
+private val DC_Orange  = com.template.app.ui.theme.Night.Accent
+private val DC_TextPrimary = com.template.app.ui.theme.Night.Text
+private val DC_TextDim = com.template.app.ui.theme.Night.TextDim
+private val DC_TextMuted = com.template.app.ui.theme.Night.TextFaint
+private val DC_Track   = com.template.app.ui.theme.Night.Tile
+private val DC_Surface = com.template.app.ui.theme.Night.Tile
 private val DC_AlertBorder = Color(0x44FF6600)
 private val DC_AlertBg = Color(0x1AFF6600)
 
@@ -228,7 +228,7 @@ private fun PresetCard(
         }
         Button(
             onClick = onStart,
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32)),
+            colors = ButtonDefaults.buttonColors(containerColor = com.template.app.ui.theme.Night.Accent, contentColor = com.template.app.ui.theme.Night.OnAccent),
             shape = RoundedCornerShape(12.dp),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
         ) {

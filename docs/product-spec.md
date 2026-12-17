@@ -33,16 +33,27 @@ See `docs/anova-cloud-connection.md` → "Official API first".
 
 ## 3. Feature List
 
-### 3.1 Monitor (main screen)
+### 3.1 Monitor (main screen) — "Bedside" design
 
-- [x] Current temperature (large, Anova-orange hero display)
-- [x] Target temperature
-- [x] Timer remaining
-- [x] Device status (Running / Stopped / Disconnected)
-- [x] Connect / Disconnect button
-- [x] **Start / Stop cook** — send `CMD_APC_START` (target °C + timer in one command) / `CMD_APC_STOP` via WebSocket
-- [x] **Change target temperature** — inline edit, send `CMD_APC_SET_TARGET_TEMP` (always `unit: "C"`, 0–95 °C)
-- [x] **Change timer** — inline edit, send `CMD_APC_SET_TIMER`; verified against the next state push, falls back to re-sending `CMD_APC_START` with the new timer
+Built to be read half-asleep from across the room: true black, one huge reading, one sentence, one panel of actions. Only one state is shown at a time.
+
+- [x] **Water temperature** in huge thin numerals; under it a plain sentence ("Holding steady at 72.0°. Done tomorrow at 11:58." / "Heating up to 63.0°. No timer set."), a note if the last reading is over 3 min old
+- [x] **Status** at top left (Cooking / Heating up / Ready / Reconnecting / Cooker offline / Not connected, or the acknowledged alarm); **⋯ menu** at top right: History, Schedule, Presets, Temperature alerts, Connection, Settings, Disconnect
+- [x] **Protection line** (blue) while the cook guard is on: "Protected overnight · alarms armed", or time spent below the safe line / without readings so far (amber)
+- [x] **Cooking panel**: Temp and Timer tiles open bottom sheets (−/+ steppers, quick picks, "+30 m / +1 h" chips, finish time preview, "type exact" for the old dialogs); **Hold to stop** (1.2 s hold with a fill; a tap says "Keep holding"; screen readers get a normal action)
+- [x] **Ready panel**: the first three presets as tiles + Custom (start sheet: temperature + timer chips), one big "Start · 72.0° for 24 h" (or the current setpoint), "Start later…" → Schedule
+- [x] **Reconnecting / cooker offline** (amber / red): "Try now" (cuts the retry wait short, or connects) and Connection
+- [x] Not connected: Connect + Connection settings + which account/token is used; not signed in: access-token / Google sign-in panel
+- [x] **Start / Stop cook** — `CMD_APC_START` (target °C + timer in one command) / `CMD_APC_STOP`
+- [x] **Change target temperature** — `CMD_APC_SET_TARGET_TEMP` (always `unit: "C"`, 0–95 °C)
+- [x] **Change timer** — `CMD_APC_SET_TIMER`; verified against the next state push, falls back to re-sending `CMD_APC_START` with the new timer
+
+#### Alarm screen (full-screen takeover)
+
+- [x] While a cook-guard alarm rings, a red full-screen page covers **every** screen (drawn above navigation): what happened in big words, the facts (target, time left, water now, lowest, last reading), and one action — **Resume cook** (stopped), **Try to reconnect now** (no connection / no readings) — plus **"I'm on it — stop the alarm"** (acknowledges that alarm only). Several alarms: the most urgent first (stopped → too cool → fault → low water → offline → no connection → no readings)
+- [x] Min/max temperature alerts use the same screen (Snooze 5 min / I'm on it)
+- [x] Touches and Back can't slip past it to the screen behind
+- [x] **Over the lock screen**: a new (non-silent) guard alarm carries a full-screen intent that wakes the display and opens the alarm screen even when locked; the app shows over the lock screen only while an alarm rings, and opening by the alarm itself doesn't silence the sound (opening the app yourself does). Android 14+ needs "full-screen notifications" allowed — the Settings checklist checks it
 
 ### 3.2 Scheduling
 
@@ -59,7 +70,8 @@ See `docs/anova-cloud-connection.md` → "Official API first".
 - [x] Continuous temperature logging while connected
 - [x] Configurable sample interval (default: **60 min**; range: 1 min – 24 h)
 - [x] Retention: **30 days** (configurable: 7, 14, 30, 60, 90 days)
-- [x] **In-app graph**: temperature vs time (time-scaled, target as dashed line), per cook session ("Last cook") or by range (6h / 24h / 7d / 30d / all)
+- [x] **Per cook** (last 30 days): readings are grouped into cooks — running stretches; a stop and restart within 2 h stays one cook ("stopped once"). Each cook has a one-line verdict: *All good*, *Stopped once/N×*, *Below line* (time below the safe line after first reaching the target, with the lowest temperature), or *Gaps in record* (≥ 10 min with no readings)
+- [x] **In-app graph** of the selected cook (newest by default; tap an earlier one to show it): temperature over real time, the safe line dashed in blue, the target faint; recording gaps break the line
 - [x] **Export**: share as CSV (date, temp, target, unit, status, timer_remaining), in the display unit
 
 ### 3.4 Alerts & Notifications
@@ -131,10 +143,11 @@ While a cook runs — and after it stops unexpectedly — the cook guard watches
 
 ### 3.6 Settings
 
+Order: **Ready for an overnight cook** card on top (green when all 6 phone checks pass — battery optimization, background activity, notifications, alarm screen over the lock screen, alarms & reminders, alarm volume — with Test alarm; failing checks listed with a Fix button, the rest behind "Show all"), then Cook guard, Alarm sound, Cooker (account/token status, unit, event alerts), App (GitHub token, updates, backup, support), and **Advanced settings** collapsed (history sampling/retention, schedule retries, auto-min threshold, reconnect intervals). The app is always dark (the old Light/System theme choice was removed with the Bedside design).
+
 | Setting | Default | Notes |
 |---|---|---|
 | Temperature unit | Celsius | Toggle C / F |
-| App theme | Dark | System / Light / Dark |
 | History sample interval | 60 min | 1 min / 5 min / 30 min / 1 h / 24 h |
 | History retention | 30 days | 7 / 14 / 30 / 60 / 90 days |
 | Background poll interval | 30 s | 10 s – 5 min (cloud transport) |
@@ -337,10 +350,12 @@ app/src/main/java/com/template/app/
 │   └── AnovaWidget.kt
 └── ui/
     ├── theme/
-    │   └── AnovaTheme.kt          — Anova brand colors + Material 3 scheme
+    │   ├── AnovaTheme.kt          — Material 3 scheme (always the dark "Bedside" one)
+    │   └── Night.kt               — Bedside palette + shared pieces (panel, buttons, tiles, top bar)
     └── screens/
-        ├── monitor/               — Main screen
-        ├── history/               — Graph + export
+        ├── monitor/               — Main screen; AlarmTakeover (alarm screen + AlarmHost),
+        │                            CookSheets (temp / timer / start sheets), HoldToStopButton
+        ├── history/               — Per-cook list + graph + export (CookHistory: grouping)
         ├── schedule/              — Phase 5 (new)
         └── settings/              — Settings
 ```

@@ -140,6 +140,17 @@ class AnovaRepository @Inject constructor(
     }
 
     /**
+     * "Try now" from the screen: connect if nothing is connected, otherwise cut the cloud
+     * link's retry wait short (or reopen a silent socket). Doesn't change the saved choice.
+     */
+    fun retryNow() {
+        when {
+            _deviceState.value.connectionState == ConnectionState.DISCONNECTED -> connect(remember = false)
+            _activeTransport.value == ActiveTransport.CLOUD -> cloudTransport.forceReconnect()
+        }
+    }
+
+    /**
      * Drop every connection. [forget] = the user disconnected, so don't reconnect on the next
      * launch or reboot; a reconnect (new credentials) passes false.
      */

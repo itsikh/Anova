@@ -64,6 +64,8 @@ class AnovaAlertManager @Inject constructor(
         /** Schedule failures use this base + (schedule id % 1000) so several don't overwrite each other. */
         const val NOTIFICATION_ID_SCHED_FAIL_BASE = 2000
         private const val STOP_SOUND_REQUEST = 3000
+        /** On the full-screen alarm intent: the alarm, not the user, brought the app up. */
+        const val EXTRA_ALARM_SCREEN = "com.template.app.extra.ALARM_SCREEN"
         private const val VIBRATE_SUFFIX = "_v2_vibrate"
         private const val QUIET_SUFFIX = "_v2_quiet"
 
@@ -132,6 +134,16 @@ class AnovaAlertManager @Inject constructor(
     private fun tapIntent(id: Int): PendingIntent = PendingIntent.getActivity(
         context, id,
         Intent(context, MainActivity::class.java).apply { flags = Intent.FLAG_ACTIVITY_SINGLE_TOP },
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
+
+    /** Opens the app on its alarm screen — over the lock screen, waking the display. */
+    private fun fullScreenIntent(id: Int): PendingIntent = PendingIntent.getActivity(
+        context, id + 300,
+        Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+            putExtra(EXTRA_ALARM_SCREEN, true)
+        },
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     )
 
@@ -232,6 +244,9 @@ class AnovaAlertManager @Inject constructor(
             .setOnlyAlertOnce(silent)
             .addAction(0, "Acknowledge", broadcastIntent(ACTION_GUARD_ACK, notificationId + 100, alarmName))
         if (withResume) b.addAction(0, "Resume cook", broadcastIntent(ACTION_GUARD_RESUME, notificationId + 200, alarmName))
+        // A new alarm wakes the screen and shows the red alarm screen, even when locked
+        // (Android 14+ asks the user to allow this; Settings checks it).
+        if (!silent) b.setFullScreenIntent(fullScreenIntent(notificationId), true)
         nm.notify(notificationId, b.build())
         if (!silent) playAlertSound(channel, loopForMs = CRITICAL_SOUND_MS)
     }

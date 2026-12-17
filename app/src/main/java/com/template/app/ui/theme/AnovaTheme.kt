@@ -40,26 +40,41 @@ private val LightScheme = lightColorScheme(
     outline               = Color(0xFFDDDDDD),
 )
 
+/**
+ * The "Bedside" scheme: true black, soft text, Anova orange for the one action that matters.
+ * Material parts (dialogs, switches, chips, fields, sheets) take their colors from [Night].
+ */
 private val DarkScheme = darkColorScheme(
-    primary               = AnovaOrange,
-    onPrimary             = Color(0xFF3E1000),
-    primaryContainer      = Color(0xFF5E2000),
-    onPrimaryContainer    = AnovaOrangeLight,
-    secondary             = Color(0xFF90C4FF),
-    onSecondary           = Color(0xFF00264E),
-    secondaryContainer    = Color(0xFF004880),
-    onSecondaryContainer  = Color(0xFFD1E4FF),
-    tertiary              = Color(0xFF66BB6A),
-    tertiaryContainer     = Color(0xFF1B3D1C),
-    background            = Color(0xFF0F0F0F),   // deep charcoal
-    onBackground          = Color(0xFFEAEAEA),
-    surface               = Color(0xFF191919),   // slightly elevated charcoal
-    onSurface             = Color(0xFFEAEAEA),
-    surfaceVariant        = Color(0xFF222222),
-    onSurfaceVariant      = Color(0xFF909090),
-    error                 = Color(0xFFEF5350),
-    onError               = Color(0xFF690005),
-    outline               = Color(0xFF333333),
+    primary                 = Night.Accent,
+    onPrimary               = Night.OnAccent,
+    primaryContainer        = Night.AccentBg,
+    onPrimaryContainer      = Night.AccentSoft,
+    secondary               = Night.Safe,
+    onSecondary             = Color(0xFF0B1A2B),
+    secondaryContainer      = Color(0xFF14243A),
+    onSecondaryContainer    = Night.Safe,
+    tertiary                = Night.Good,
+    onTertiary              = Color(0xFF06140E),
+    tertiaryContainer       = Night.GoodBg,
+    onTertiaryContainer     = Night.Good,
+    background              = Night.Bg,
+    onBackground            = Night.Text,
+    surface                 = Night.Bg,
+    onSurface               = Night.Text,
+    surfaceVariant          = Night.Tile,
+    onSurfaceVariant        = Night.TextDim,
+    surfaceContainerLowest  = Night.Bg,
+    surfaceContainerLow     = Night.Panel,
+    surfaceContainer        = Night.Panel,
+    surfaceContainerHigh    = Color(0xFF1A1A1A),   // dialogs
+    surfaceContainerHighest = Night.Panel,         // cards
+    error                   = Night.Danger,
+    onError                 = Night.AlarmButtonText,
+    errorContainer          = Color(0xFF2A1210),
+    onErrorContainer        = Night.AlarmText,
+    outline                 = Color(0xFF5A5A5A),
+    outlineVariant          = Night.Divider,
+    scrim                   = Color(0xCC000000),
 )
 
 @Composable

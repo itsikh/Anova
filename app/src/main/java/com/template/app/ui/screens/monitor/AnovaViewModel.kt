@@ -54,6 +54,8 @@ class AnovaViewModel @Inject constructor(
     /** Cook guard: is a cook being protected, and which alarms are active. */
     val guardStatus: StateFlow<com.template.app.anova.CookGuard.Status> = guard.status
     fun acknowledgeGuard() = guard.acknowledge()
+    fun acknowledgeGuard(alarm: com.template.app.anova.CookGuard.Alarm) = guard.acknowledge(alarm)
+    fun retryConnection() = repository.retryNow()
     fun resumeGuardedCook() = guard.resumeNow()
 
     val deviceState: StateFlow<AnovaDeviceState> = repository.deviceState
@@ -223,6 +225,10 @@ class AnovaViewModel @Inject constructor(
     // ── Cook control ──────────────────────────────────────────────────────────
 
     fun startCook() = runCookCommand("Failed to start cook — check connection.") { repository.startCook() }
+
+    /** Start with a chosen target (°C) and optional timer, e.g. from the start sheet. */
+    fun startCookWith(targetC: Float, timerSeconds: Int?) =
+        runCookCommand("Failed to start cook — check connection.") { repository.startCook(targetC, timerSeconds) }
 
     fun stopCook() = runCookCommand("Failed to stop cook — check connection.") { repository.stopCook() }
 

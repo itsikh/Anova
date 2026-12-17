@@ -1,9 +1,11 @@
 package com.template.app
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
@@ -21,9 +23,13 @@ import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.lifecycleScope
 import com.template.app.bugreport.CrashAutoReporter
+import com.template.app.notifications.AnovaAlertManager
 import com.template.app.ui.navigation.AppNavHost
+import com.template.app.ui.screens.monitor.AlarmHost
 import com.template.app.ui.theme.AnovaTheme
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -61,28 +67,42 @@ class MainActivity : FragmentActivity() {
 
     @Inject lateinit var crashAutoReporter: CrashAutoReporter
     @Inject lateinit var alertManager: com.template.app.notifications.AnovaAlertManager
+    @Inject lateinit var guard: com.template.app.anova.CookGuard
 
     override fun onResume() {
         super.onResume()
-        // The user is looking at the app now (alarms show there): silence a ringing alert.
-        alertManager.stopAlertSound()
+        val byAlarm = intent?.getBooleanExtra(AnovaAlertManager.EXTRA_ALARM_SCREEN, false) == true
+        if (byAlarm) {
+            // The alarm itself woke the screen: keep ringing until someone answers it.
+            intent?.removeExtra(AnovaAlertManager.EXTRA_ALARM_SCREEN)
+        } else {
+            // The user opened the app (the alarm screen is on top): silence a ringing alert.
+            alertManager.stopAlertSound()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = androidx.activity.SystemBarStyle.dark(android.graphics.Color.BLACK)
+        )
         setContent {
             val mainViewModel: MainViewModel = hiltViewModel()
-            val appTheme by mainViewModel.appTheme.collectAsState()
-            val darkTheme = when (appTheme) {
-                "LIGHT"  -> false
-                "DARK"   -> true
-                else     -> isSystemInDarkTheme()
-            }
-            AnovaTheme(darkTheme = darkTheme) {
+            // One look everywhere: the black "Bedside" design reads best at night and in a
+            // dark kitchen, and its alarm colors are tuned for it.
+            AnovaTheme(darkTheme = true) {
                 val updatePrompt by mainViewModel.updatePrompt.collectAsState()
 
-                AppNavHost()
+                Box(Modifier.fillMaxSize()) {
+                    AppNavHost()
+                    AlarmHost()
+                }
 
                 when (val prompt = updatePrompt) {
                     is MainViewModel.UpdatePromptState.Available -> {
@@ -123,5 +143,20 @@ class MainActivity : FragmentActivity() {
             }
         }
         lifecycleScope.launch { crashAutoReporter.checkAndReport() }
+        // While a guard alarm rings, show over the lock screen and wake the display; once it's
+        // answered the app goes back behind the lock screen.
+        lifecycleScope.launch {
+            guard.status.map { it.ringing.isNotEmpty() }.distinctUntilChanged().collect { ringing ->
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+                    setShowWhenLocked(ringing)
+                    setTurnScreenOn(ringing)
+                } else {
+                    @Suppress("DEPRECATION")
+                    val flags = android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                        android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                    if (ringing) window.addFlags(flags) else window.clearFlags(flags)
+                }
+            }
+        }
     }
 }
