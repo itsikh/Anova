@@ -9,7 +9,9 @@ import com.template.app.anova.AnovaSettings
 import com.template.app.anova.AnovaStatus
 import com.template.app.anova.ConnectionMode
 import com.template.app.anova.ThresholdSettings
+import com.template.app.anova.ConnectionState
 import com.template.app.anova.cloud.AnovaFirebaseAuth
+import com.template.app.anova.cloud.AuthState
 import com.template.app.notifications.AnovaAlertManager
 import com.template.app.security.SecureKeyManager
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -92,9 +94,11 @@ class AnovaViewModel @Inject constructor(
     private val _cookCommandPending = MutableStateFlow(false)
     val cookCommandPending: StateFlow<Boolean> = _cookCommandPending.asStateFlow()
 
-    /** Expiry of the stored Anova JWT, or 0 if none. */
-    val anovaJwtExpiryMs: Long get() = firebaseAuth.anovaJwtExpiryMs
-    val storedEmail: String?   get() = firebaseAuth.storedEmail
+    /** Live sign-in state (signed in / expired / signed out) for the account UI. */
+    val authState: StateFlow<AuthState> = firebaseAuth.authState
+
+    /** Human-readable reason for the most recent sign-in failure, if any. */
+    val lastSignInError: String? get() = firebaseAuth.lastSignInError
 
     // 0 = alert not active. >0 = System.currentTimeMillis() of last notification fire.
     private var lastMinAlertMs = 0L
@@ -204,16 +208,32 @@ class AnovaViewModel @Inject constructor(
             val token = firebaseAuth.signInWithGoogleRedirectUrl(redirectUrl, sessionId)
                 ?: return@withContext null
             repository.useGoogleSsoSession()
+            reconnectAfterSignIn()
             token
         }
 
     /** Seed auth from a pasted Firebase refresh token (from the Mac HTML page). */
     suspend fun seedRefreshToken(refreshToken: String, email: String?): Boolean =
         withContext(Dispatchers.IO) {
-            firebaseAuth.seedRefreshToken(refreshToken, email)
+            val ok = firebaseAuth.seedRefreshToken(refreshToken, email)
+            if (ok) {
+                repository.useGoogleSsoSession()
+                reconnectAfterSignIn()
+            }
+            ok
         }
 
-    fun clearAuth() {
+    /** Fresh credentials: connect straight away instead of making the user tap Connect. */
+    private fun reconnectAfterSignIn() {
+        // Already connected: the new session is picked up on the next reconnect.
+        if (repository.deviceState.value.connectionState != ConnectionState.CONNECTED) {
+            repository.connect()
+        }
+    }
+
+    /** Sign out of the Anova account and drop the connection. */
+    fun signOut() {
+        repository.disconnect()
         firebaseAuth.clearAll()
     }
 

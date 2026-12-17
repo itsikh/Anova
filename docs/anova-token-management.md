@@ -54,11 +54,18 @@ The app (`AnovaFirebaseAuth`) continuously manages token freshness:
    - Stores the new Anova JWT and its new expiry date
    - Logs: `"Anova JWT proactively refreshed — new expiry: <date>"`
 
-3. **Session expired / token revoked** — if the Firebase Refresh Token is rejected
-   (HTTP 400 from Google's token endpoint), the app:
-   - Clears all stored tokens
-   - Shows a notification: *"Anova: Re-authentication required"*
-   - Shows a banner in the app with a **Sign in again** button
+3. **Session expired / token revoked** — if Google's token endpoint rejects the refresh token
+   with a permanent error (`TOKEN_EXPIRED`, `INVALID_REFRESH_TOKEN`, `USER_DISABLED`,
+   `USER_NOT_FOUND`, …; see `FirebaseAuthErrors`), the app:
+   - Clears the stored refresh token and JWT (keeps the email for display)
+   - Sets `AnovaFirebaseAuth.authState` to `EXPIRED` and stops retrying immediately
+   - Posts a notification: *"Anova sign-in expired"* (if it happens while signed in)
+   - Shows a **Sign in again with Google** banner on the main screen
+   - Connects automatically once the user signs in again
+
+   Network errors, 5xx and 429 responses are treated as transient: the token is kept and
+   the reconnect backoff keeps trying. The Firebase error code is logged (never the token),
+   so bug reports show the real cause.
 
 ---
 
@@ -128,7 +135,7 @@ The response contains your Anova JWT. Example:
 
 ### Step 3 — Enter tokens into the app
 
-In the app → Settings → Cloud Account → **Enter tokens manually**:
+In the app → main screen → **Configure connection** → **Manual token setup (advanced)**:
 - Paste the **Firebase Refresh Token** from Step 1
 - The app will automatically exchange it for an Anova JWT and store both
 

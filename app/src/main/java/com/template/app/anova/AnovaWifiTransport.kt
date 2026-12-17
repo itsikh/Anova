@@ -15,7 +15,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.PrintWriter
@@ -66,6 +65,9 @@ class AnovaWifiTransport @Inject constructor(
             try {
                 val s = Socket()
                 s.connect(java.net.InetSocketAddress(address, ANOVA_TCP_PORT), CONNECT_TIMEOUT_MS)
+                // readLine() is blocking and ignores coroutine timeouts — a socket read timeout
+                // is the only thing that stops a silent peer from hanging a poll forever.
+                s.soTimeout = RESPONSE_TIMEOUT_MS.toInt()
                 socket = s
                 writer = PrintWriter(s.getOutputStream(), true)
                 reader = BufferedReader(InputStreamReader(s.getInputStream()))
@@ -137,12 +139,15 @@ class AnovaWifiTransport @Inject constructor(
                     try {
                         Socket().use { s ->
                             s.connect(InetSocketAddress(candidate, ANOVA_TCP_PORT), SCAN_CONNECT_TIMEOUT_MS)
+                            // Without this, any host with port 8080 open that doesn't answer
+                            // (routers, NAS, printers…) blocks readLine() until the server gives
+                            // up — this is what made a scan take ~60 s.
+                            s.soTimeout = SCAN_RESPONSE_TIMEOUT_MS.toInt()
                             val w = PrintWriter(s.getOutputStream(), true)
                             val r = BufferedReader(InputStreamReader(s.getInputStream()))
                             w.print(AnovaProtocol.CMD_STATUS + AnovaProtocol.CMD_TERMINATOR)
                             w.flush()
-                            withTimeoutOrNull(SCAN_RESPONSE_TIMEOUT_MS) { r.readLine() }
-                                ?.let { candidate }
+                            r.readLine()?.let { candidate }
                         }
                     } catch (_: Exception) { null }
                 }
@@ -170,8 +175,10 @@ class AnovaWifiTransport @Inject constructor(
         AppLogger.d(TAG, "→ $command")
         w.print(command + AnovaProtocol.CMD_TERMINATOR)
         w.flush()
-        withTimeoutOrNull(RESPONSE_TIMEOUT_MS) {
+        try {
             r.readLine()?.trim().also { AppLogger.d(TAG, "← $it") }
+        } catch (_: java.net.SocketTimeoutException) {
+            null
         }
     }
 }

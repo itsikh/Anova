@@ -40,6 +40,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.template.app.anova.AnovaSettings
 import com.template.app.anova.ConnectionMode
+import com.template.app.anova.cloud.AuthStatus
 
 @Composable
 fun ConnectionSettingsDialog(
@@ -52,7 +53,9 @@ fun ConnectionSettingsDialog(
     scannedIp: String? = null,
     onScanClick: (() -> Unit)? = null,
     onGoogleSignInClick: (() -> Unit)? = null,
-    googleSignedInAs: String? = null,
+    authStatus: AuthStatus = AuthStatus.SIGNED_OUT,
+    signedInEmail: String? = null,
+    onSignOut: (() -> Unit)? = null,
     onSeedRefreshToken: ((token: String, email: String?) -> Unit)? = null,
     onSave: (ip: String, email: String, password: String, localMs: Long, remoteMs: Long) -> Unit,
     onDismiss: () -> Unit
@@ -95,19 +98,45 @@ fun ConnectionSettingsDialog(
                         }
                     }
 
-                    // Google Sign-In button
+                    // Account status + Google Sign-In. Signing in again must always be possible:
+                    // a stored session can be revoked server-side at any time.
                     if (onGoogleSignInClick != null) {
-                        if (googleSignedInAs != null) {
-                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                                modifier = Modifier.fillMaxWidth()) {
-                                Text("Signed in: $googleSignedInAs",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.padding(10.dp))
+                        when (authStatus) {
+                            AuthStatus.SIGNED_IN -> {
+                                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                                    modifier = Modifier.fillMaxWidth()) {
+                                    Text("Signed in: ${signedInEmail ?: "Anova account"}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(10.dp))
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    OutlinedButton(onClick = onGoogleSignInClick, modifier = Modifier.weight(1f)) {
+                                        Text("Switch account")
+                                    }
+                                    if (onSignOut != null) {
+                                        OutlinedButton(onClick = { onSignOut(); onDismiss() }, modifier = Modifier.weight(1f)) {
+                                            Text("Sign out", color = MaterialTheme.colorScheme.error)
+                                        }
+                                    }
+                                }
                             }
-                        } else {
-                            OutlinedButton(onClick = onGoogleSignInClick, modifier = Modifier.fillMaxWidth()) {
-                                Text("Sign in with Google")
+                            AuthStatus.EXPIRED -> {
+                                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                                    modifier = Modifier.fillMaxWidth()) {
+                                    Text("Sign-in expired${signedInEmail?.let { " for $it" } ?: ""}. Sign in again to reconnect.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.padding(10.dp))
+                                }
+                                OutlinedButton(onClick = onGoogleSignInClick, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Sign in again with Google")
+                                }
+                            }
+                            AuthStatus.SIGNED_OUT -> {
+                                OutlinedButton(onClick = onGoogleSignInClick, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Sign in with Google")
+                                }
                             }
                         }
                     }

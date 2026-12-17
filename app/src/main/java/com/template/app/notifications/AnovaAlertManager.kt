@@ -51,6 +51,7 @@ class AnovaAlertManager @Inject constructor(
         const val NOTIFICATION_ID_SERVICE     = 1006
         const val NOTIFICATION_ID_SCHED_FAIL  = 1007
         const val NOTIFICATION_ID_COOK_START  = 1008
+        const val NOTIFICATION_ID_AUTH        = 1009
 
         const val ACTION_STOP_COOK  = "com.template.app.ACTION_STOP_COOK"
         const val ACTION_ADD_HOUR   = "com.template.app.ACTION_ADD_HOUR"
@@ -149,6 +150,8 @@ class AnovaAlertManager @Inject constructor(
         nm.notify(notificationId, n)
         playAlertSound()
     }
+
+    fun cancel(notificationId: Int) = nm.cancel(notificationId)
 
     fun cancelTempAlerts() {
         nm.cancel(NOTIFICATION_ID_TEMP_MIN)

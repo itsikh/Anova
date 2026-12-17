@@ -17,6 +17,7 @@ securityCrypto = "1.1.0-alpha06"
 biometric = "1.1.0"
 gson = "2.10.1"
 glance = "1.1.0"
+junit = "4.13.2"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -64,6 +65,7 @@ androidx-biometric = { group = "androidx.biometric", name = "biometric", version
 
 # Gson
 gson = { group = "com.google.code.gson", name = "gson", version.ref = "gson" }
+junit = { group = "junit", name = "junit", version.ref = "junit" }
 
 # Glance (home-screen widget)
 glance-appwidget = { group = "androidx.glance", name = "glance-appwidget", version.ref = "glance" }

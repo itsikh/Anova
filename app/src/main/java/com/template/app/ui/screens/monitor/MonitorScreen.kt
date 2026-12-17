@@ -84,6 +84,7 @@ import com.template.app.anova.AnovaStatus
 import com.template.app.anova.ConnectionMode
 import com.template.app.anova.ConnectionState
 import com.template.app.anova.ThresholdSettings
+import com.template.app.anova.cloud.AuthStatus
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.Canvas
 import com.template.app.presets.PresetsSheet
@@ -133,6 +134,7 @@ fun MonitorScreen(
     val controlError         by vm.controlError.collectAsState()
     val cookCommandPending   by vm.cookCommandPending.collectAsState()
     val activeAlerts         by vm.activeAlerts.collectAsState()
+    val authState            by vm.authState.collectAsState()
 
     val coroutineScope = rememberCoroutineScope()
 
@@ -144,7 +146,6 @@ fun MonitorScreen(
     var showPresetsSheet       by remember { mutableStateOf(false) }
     var showSetDialog          by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    var googleSignedInAs       by remember { mutableStateOf<String?>(null) }
     var googleAuthSession      by remember { mutableStateOf<Pair<String, String>?>(null) }
     var isLoadingGoogleAuth    by remember { mutableStateOf(false) }
     var googleAuthError        by remember { mutableStateOf<String?>(null) }
@@ -161,8 +162,8 @@ fun MonitorScreen(
         coroutineScope.launch {
             val result = vm.signInWithGoogleRedirect(redirectUrl, sessionId)
             isLoadingGoogleAuth = false
-            if (result != null) googleSignedInAs = "Google account"
-            else googleAuthError = "Google Sign-In failed — could not exchange credentials."
+            if (result == null) googleAuthError = vm.lastSignInError
+                ?: "Google Sign-In failed — could not exchange credentials."
         }
     }
 
@@ -180,8 +181,6 @@ fun MonitorScreen(
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        val stored = vm.storedEmail
-        if (stored != null && googleSignedInAs == null) googleSignedInAs = stored
     }
 
     fun onConnectClicked() {
@@ -190,6 +189,11 @@ fun MonitorScreen(
     }
 
     val isConnected = state.connectionState == ConnectionState.CONNECTED
+    val usesCloud = mode == ConnectionMode.CLOUD || mode == ConnectionMode.AUTO
+    // Show the sign-in prompt when the cloud is needed and there is no usable session
+    // (email/password users are re-signed-in automatically, so they don't need it).
+    val needsSignIn = usesCloud && !isConnected && cloudEmail.isBlank() &&
+        authState.status != AuthStatus.SIGNED_IN
     val timerFinishEpochMs = state.timerMinutes?.let { System.currentTimeMillis() + it * 60_000L }
 
     Scaffold(
@@ -231,7 +235,7 @@ fun MonitorScreen(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
             // Status + device name
-            DarkStatusRow(state.connectionState, state.status, active, state.deviceName)
+            DarkStatusRow(state.connectionState, state.status, active, state.deviceName, state.deviceOnline)
 
             Spacer(Modifier.height(2.dp))
 
@@ -334,11 +338,23 @@ fun MonitorScreen(
                 Spacer(Modifier.height(10.dp))
             }
 
+            if (needsSignIn) {
+                SignInBanner(
+                    expired = authState.status == AuthStatus.EXPIRED,
+                    email = authState.email,
+                    onSignIn = ::launchGoogleSignIn,
+                    onOtherOptions = { showConnectionSettings = true }
+                )
+                Spacer(Modifier.height(10.dp))
+            }
+
             // Connect / Disconnect
             Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                 ActionButton(
                     connectionState = state.connectionState,
                     onConnect = ::onConnectClicked,
+                    // Cancelling an attempt in progress is harmless — no confirmation needed.
+                    onCancel = { vm.disconnect() },
                     onDisconnect = { showDisconnectConfirm = true }
                 )
             }
@@ -353,14 +369,22 @@ fun MonitorScreen(
                 )
             }
 
-            Text(
-                if (googleSignedInAs != null) "Signed in as: $googleSignedInAs" else "Not signed in",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (googleSignedInAs != null) DC_TextMuted else MaterialTheme.colorScheme.error.copy(alpha = 0.7f),
-                textAlign = TextAlign.Center
-            )
+            if (usesCloud && !needsSignIn) {
+                Text(
+                    when (authState.status) {
+                        AuthStatus.SIGNED_IN  -> "Signed in as: ${authState.email ?: "Anova account"}"
+                        AuthStatus.EXPIRED    -> "Sign-in expired"
+                        AuthStatus.SIGNED_OUT -> if (cloudEmail.isNotBlank()) "Account: $cloudEmail" else "Not signed in"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (authState.status == AuthStatus.SIGNED_IN || cloudEmail.isNotBlank()) DC_TextMuted
+                            else MaterialTheme.colorScheme.error.copy(alpha = 0.7f),
+                    textAlign = TextAlign.Center
+                )
+            }
 
-            if (state.connectionError != null) {
+            // The banner already explains a sign-in problem; don't repeat it in red.
+            if (state.connectionError != null && !needsSignIn) {
                 Text(
                     state.connectionError!!,
                     style = MaterialTheme.typography.bodySmall,
@@ -409,12 +433,14 @@ fun MonitorScreen(
             isScanning = isScanning, scannedIp = scannedIp,
             onScanClick = { vm.scanForDevice() },
             onGoogleSignInClick = ::launchGoogleSignIn,
-            googleSignedInAs = googleSignedInAs,
+            authStatus = authState.status,
+            signedInEmail = authState.email,
+            onSignOut = { vm.signOut() },
             onSeedRefreshToken = { token, email ->
                 coroutineScope.launch {
                     val ok = vm.seedRefreshToken(token, email)
-                    if (ok) googleSignedInAs = email ?: "Saved session"
-                    else googleAuthError = "Invalid refresh token — re-authenticate via the HTML page."
+                    if (!ok) googleAuthError = vm.lastSignInError
+                        ?: "Invalid refresh token — re-authenticate via the HTML page."
                 }
             },
             onSave = { ip, email, password, localMs, remoteMs ->
@@ -608,10 +634,13 @@ private fun DarkStatusRow(
     connectionState: ConnectionState,
     status: AnovaStatus,
     activeTransport: ActiveTransport,
-    deviceName: String?
+    deviceName: String?,
+    deviceOnline: Boolean? = null
 ) {
+    val cookerOffline = connectionState == ConnectionState.CONNECTED && deviceOnline == false
     val dotColor = when {
         connectionState != ConnectionState.CONNECTED -> Color(0xFF333333)
+        cookerOffline                               -> Color(0xFFFF3300)
         status == AnovaStatus.RUNNING               -> Color(0xFF4CAF50)
         status == AnovaStatus.STOPPED               -> Color(0xFFFF9500)
         else                                        -> Color(0xFF444444)
@@ -636,7 +665,7 @@ private fun DarkStatusRow(
             )
             Text(
                 buildString {
-                    append(dcStatusLabel(status, connectionState))
+                    append(if (cookerOffline) "Cooker offline" else dcStatusLabel(status, connectionState))
                     if (connectionState == ConnectionState.CONNECTED && activeTransport != ActiveTransport.NONE) {
                         append(" · ")
                         append(activeTransport.displayName)
@@ -647,7 +676,15 @@ private fun DarkStatusRow(
                 fontWeight = FontWeight.Medium
             )
         }
-        if (deviceName != null && connectionState == ConnectionState.CONNECTED) {
+        if (cookerOffline) {
+            Text(
+                "The cloud can't reach your cooker — check it's powered on and on Wi-Fi",
+                style  = MaterialTheme.typography.labelSmall,
+                color  = DC_TextMuted,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 24.dp)
+            )
+        } else if (deviceName != null && connectionState == ConnectionState.CONNECTED) {
             Text(
                 deviceName,
                 style  = MaterialTheme.typography.labelSmall,
@@ -919,7 +956,12 @@ private fun PresetsButton(onClick: () -> Unit) {
 // ── Connect/Disconnect button ─────────────────────────────────────────────────
 
 @Composable
-private fun ActionButton(connectionState: ConnectionState, onConnect: () -> Unit, onDisconnect: () -> Unit) {
+private fun ActionButton(
+    connectionState: ConnectionState,
+    onConnect: () -> Unit,
+    onCancel: () -> Unit,
+    onDisconnect: () -> Unit
+) {
     when (connectionState) {
         ConnectionState.DISCONNECTED -> Button(
             onClick = onConnect,
@@ -929,7 +971,7 @@ private fun ActionButton(connectionState: ConnectionState, onConnect: () -> Unit
         ) { Text("Connect", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold) }
 
         ConnectionState.SCANNING, ConnectionState.CONNECTING, ConnectionState.RECONNECTING -> OutlinedButton(
-            onClick  = onDisconnect,
+            onClick  = onCancel,
             modifier = Modifier.fillMaxWidth().height(56.dp),
             shape    = RoundedCornerShape(16.dp),
             border   = BorderStroke(1.dp, DC_Track),
@@ -939,9 +981,9 @@ private fun ActionButton(connectionState: ConnectionState, onConnect: () -> Unit
             Spacer(Modifier.width(10.dp))
             Text(
                 when (connectionState) {
-                    ConnectionState.SCANNING     -> "Scanning…"
-                    ConnectionState.RECONNECTING -> "Reconnecting…"
-                    else                         -> "Connecting…"
+                    ConnectionState.SCANNING     -> "Scanning…  ·  Cancel"
+                    ConnectionState.RECONNECTING -> "Reconnecting…  ·  Cancel"
+                    else                         -> "Connecting…  ·  Cancel"
                 },
                 style = MaterialTheme.typography.labelLarge
             )
@@ -954,6 +996,54 @@ private fun ActionButton(connectionState: ConnectionState, onConnect: () -> Unit
             border   = BorderStroke(1.dp, DC_Track),
             colors   = ButtonDefaults.outlinedButtonColors(contentColor = DC_TextDim)
         ) { Text("Disconnect", style = MaterialTheme.typography.labelLarge) }
+    }
+}
+
+// ── Sign-in banner ────────────────────────────────────────────────────────────
+
+@Composable
+private fun SignInBanner(
+    expired: Boolean,
+    email: String?,
+    onSignIn: () -> Unit,
+    onOtherOptions: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(DC_AlertBg)
+            .border(1.dp, DC_AlertBorder, RoundedCornerShape(16.dp))
+            .padding(14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            if (expired) "Your Anova sign-in has expired" else "Sign in to your Anova account",
+            style = MaterialTheme.typography.titleSmall,
+            color = DC_TextPrimary,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            if (expired)
+                "Anova ended the saved session${email?.let { " for $it" } ?: ""}. Sign in again to reconnect — your settings and history are kept."
+            else
+                "The cooker is reached through Anova's cloud, so the app needs your account.",
+            style = MaterialTheme.typography.bodySmall,
+            color = DC_TextDim,
+            textAlign = TextAlign.Center
+        )
+        Button(
+            onClick = onSignIn,
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = DC_Orange, contentColor = Color.White)
+        ) { Text(if (expired) "Sign in again with Google" else "Sign in with Google", fontWeight = FontWeight.SemiBold) }
+        TextButton(onClick = onOtherOptions) {
+            Text("Other sign-in options", style = MaterialTheme.typography.labelMedium, color = DC_TextDim)
+        }
     }
 }
 

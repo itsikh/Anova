@@ -3,7 +3,10 @@ package com.template.app.service
 import android.app.Notification
 import android.app.Service
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.IBinder
+import androidx.core.app.ServiceCompat
 import com.template.app.anova.AnovaRepository
 import com.template.app.anova.AnovaStatus
 import com.template.app.anova.ConnectionState
@@ -15,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -35,6 +39,8 @@ class AnovaMonitorService : Service() {
     companion object {
         const val EXTRA_AUTO_CONNECT = "extra_auto_connect"
         private const val TAG = "AnovaMonitorService"
+        /** How long to wait for a connection attempt to get going before giving up. */
+        private const val STARTUP_GRACE_MS = 30_000L
     }
 
     @Inject lateinit var alertManager: AnovaAlertManager
@@ -74,7 +80,19 @@ class AnovaMonitorService : Service() {
     private fun observeState() {
         stateJob?.cancel()
         stateJob = serviceScope.launch {
+            // The repository updates its state asynchronously, so the service can start while
+            // the state still reads DISCONNECTED. Only stop on DISCONNECTED once a connection
+            // attempt has actually been seen, or if none appears within the grace period.
+            var sawActive = false
+            launch {
+                delay(STARTUP_GRACE_MS)
+                if (!sawActive && repository.deviceState.value.connectionState == ConnectionState.DISCONNECTED) {
+                    AppLogger.i(TAG, "No connection attempt within grace period — stopping")
+                    stopSelf()
+                }
+            }
             repository.deviceState.collect { state ->
+                if (state.connectionState != ConnectionState.DISCONNECTED) sawActive = true
                 val cooking = state.status == AnovaStatus.RUNNING &&
                               state.connectionState == ConnectionState.CONNECTED
 
@@ -90,7 +108,7 @@ class AnovaMonitorService : Service() {
                         )
                         if (!started) stopSelf()
                     }
-                    state.connectionState == ConnectionState.DISCONNECTED -> {
+                    state.connectionState == ConnectionState.DISCONNECTED && sawActive -> {
                         // Device went offline — nothing left to monitor.
                         stopSelf()
                     }
@@ -108,7 +126,9 @@ class AnovaMonitorService : Service() {
 
     private fun tryStartForeground(id: Int, notification: Notification): Boolean {
         return try {
-            startForeground(id, notification)
+            val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
+            ServiceCompat.startForeground(this, id, notification, type)
             isForeground = true
             true
         } catch (e: IllegalStateException) {

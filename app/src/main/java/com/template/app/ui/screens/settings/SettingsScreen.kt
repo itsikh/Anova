@@ -174,24 +174,24 @@ fun SettingsScreen(
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
 
-                        // Account info
-                        val expiryMs   = viewModel.anovaJwtExpiryMs
-                        val email      = viewModel.anovaStoredEmail
-                        val daysLeft   = ((expiryMs - System.currentTimeMillis()) / 86_400_000L).toInt()
-                        val expiryColor = when {
-                            expiryMs == 0L -> MaterialTheme.colorScheme.onSurfaceVariant
-                            daysLeft < 30  -> MaterialTheme.colorScheme.error
-                            daysLeft < 90  -> MaterialTheme.colorScheme.tertiary
-                            else           -> MaterialTheme.colorScheme.tertiary
-                        }
-                        if (email != null) {
-                            Text("Signed in: $email", style = MaterialTheme.typography.bodySmall)
-                        }
-                        if (expiryMs > 0L) {
-                            Text(
-                                if (daysLeft > 0) "Session valid: $daysLeft days remaining"
-                                else "Session expired — re-authenticate",
-                                style = MaterialTheme.typography.bodySmall, color = expiryColor
+                        // Account info. The WebSocket authenticates with the Firebase session
+                        // (refresh token), so its state — not the Anova JWT expiry — is what
+                        // decides whether the app can connect.
+                        val auth by viewModel.anovaAuthState.collectAsState()
+                        when (auth.status) {
+                            com.template.app.anova.cloud.AuthStatus.SIGNED_IN -> Text(
+                                "Anova account: ${auth.email ?: "signed in"}",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            com.template.app.anova.cloud.AuthStatus.EXPIRED -> Text(
+                                "Anova sign-in expired${auth.email?.let { " ($it)" } ?: ""} — sign in again from the main screen",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            com.template.app.anova.cloud.AuthStatus.SIGNED_OUT -> Text(
+                                "Anova account: not signed in",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
 

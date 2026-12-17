@@ -3,6 +3,8 @@ package com.template.app.anova
 import android.content.Context
 import android.content.Intent
 import com.template.app.anova.cloud.AnovaCloudTransport
+import com.template.app.anova.cloud.AnovaFirebaseAuth
+import com.template.app.anova.cloud.AuthStatus
 import com.template.app.history.TemperatureReading
 import com.template.app.history.TemperatureReadingDao
 import com.template.app.logging.AppLogger
@@ -43,6 +45,7 @@ class AnovaRepository @Inject constructor(
     private val readingDao: TemperatureReadingDao,
     private val secureKeyManager: SecureKeyManager,
     private val alertManager: AnovaAlertManager,
+    private val firebaseAuth: AnovaFirebaseAuth,
     @ApplicationContext private val context: Context
 ) {
     companion object {
@@ -56,6 +59,8 @@ class AnovaRepository @Inject constructor(
     val activeTransport: StateFlow<ActiveTransport> = _activeTransport.asStateFlow()
 
     private var pollingJob: Job? = null
+    /** The in-flight connect() (may include a Wi-Fi scan). Cancelled by disconnect(). */
+    private var connectJob: Job? = null
     private var currentPollIntervalMs = AnovaSettings.DEFAULT_REMOTE_POLL_MS
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
@@ -71,12 +76,18 @@ class AnovaRepository @Inject constructor(
         observeTransport(cloudTransport, ActiveTransport.CLOUD)
         observeCloudErrors()
         observeCloudPushes()
+        observeAuthExpiry()
     }
 
     // ── Public API ────────────────────────────────────────────────────────────
 
     fun connect() {
-        scope.launch {
+        // Repeated taps / service restarts must not start parallel scans or sockets.
+        if (connectJob?.isActive == true) {
+            AppLogger.d(TAG, "connect() ignored — already connecting")
+            return
+        }
+        connectJob = scope.launch {
             _deviceState.update { it.copy(connectionError = null) }
             val mode     = settings.connectionMode.first()
             val ip       = settings.localWifiIp.first()
@@ -97,6 +108,8 @@ class AnovaRepository @Inject constructor(
     }
 
     fun disconnect() {
+        connectJob?.cancel()
+        connectJob = null
         scope.launch { settings.setAutoReconnectOnBoot(false) }
         stopPolling()
         bleTransport.disconnect()
@@ -158,6 +171,16 @@ class AnovaRepository @Inject constructor(
     }
 
     private suspend fun connectAuto(ip: String, email: String, password: String, localMs: Long, remoteMs: Long) {
+        // No saved local IP but a cloud account is configured: go straight to the cloud.
+        // Scanning the whole subnet on every connect is slow and pointless for cloud-only
+        // cookers (e.g. Precision Cooker 3.0). The Scan button still finds a local device.
+        val hasCloudAccount = email.isNotBlank() || firebaseAuth.authState.value.status != AuthStatus.SIGNED_OUT
+        if (ip.isBlank() && hasCloudAccount) {
+            AppLogger.i(TAG, "AUTO: no saved local IP, cloud account present — connecting via cloud")
+            switchToCloud(email, password, remoteMs)
+            return
+        }
+
         val resolvedIp = if (ip.isBlank()) {
             _deviceState.update { it.copy(connectionState = ConnectionState.SCANNING) }
             val found = wifiTransport.discoverDevice()
@@ -217,7 +240,7 @@ class AnovaRepository @Inject constructor(
                         // Lost connection but auto-retry is in progress — clear live readings
                         // but do NOT fire the offline notification yet.
                         stopPolling()
-                        _deviceState.update { it.copy(currentTemp = null, targetTemp = null, timerMinutes = null, status = AnovaStatus.UNKNOWN) }
+                        _deviceState.update { it.copy(currentTemp = null, targetTemp = null, timerMinutes = null, status = AnovaStatus.UNKNOWN, deviceOnline = null) }
                         alertManager.cancelCookNotification()
                     }
                     ConnectionState.DISCONNECTED -> {
@@ -226,8 +249,10 @@ class AnovaRepository @Inject constructor(
                         // silent-retry window was exhausted (i.e. we came from RECONNECTING).
                         // A user-initiated disconnect or a connect-time failure goes
                         // CONNECTED/CONNECTING → DISCONNECTED and must stay silent.
-                        val shouldNotify = prevConnectionState == ConnectionState.RECONNECTING
-                        _deviceState.update { it.copy(currentTemp = null, targetTemp = null, timerMinutes = null, status = AnovaStatus.UNKNOWN) }
+                        // An expired sign-in has its own notification (observeAuthExpiry).
+                        val shouldNotify = prevConnectionState == ConnectionState.RECONNECTING &&
+                            firebaseAuth.authState.value.status != AuthStatus.EXPIRED
+                        _deviceState.update { it.copy(currentTemp = null, targetTemp = null, timerMinutes = null, status = AnovaStatus.UNKNOWN, deviceOnline = null) }
                         alertManager.cancelCookNotification()
                         if (shouldNotify) checkAlert(settings.alertDeviceOffline) {
                             alertManager.postEventAlert("Anova offline", "Lost connection to your device after multiple retries.", AnovaAlertManager.NOTIFICATION_ID_OFFLINE)
@@ -250,6 +275,27 @@ class AnovaRepository @Inject constructor(
                 if (_activeTransport.value == ActiveTransport.CLOUD && error != null) {
                     _deviceState.update { it.copy(connectionError = error) }
                 }
+            }
+        }
+    }
+
+    /**
+     * When the stored sign-in is rejected (e.g. in the background, mid-cook), tell the user
+     * clearly — otherwise the app just silently stops updating.
+     */
+    private fun observeAuthExpiry() {
+        scope.launch {
+            var prev = firebaseAuth.authState.value.status
+            firebaseAuth.authState.collect { auth ->
+                if (auth.status == AuthStatus.EXPIRED && prev == AuthStatus.SIGNED_IN) {
+                    alertManager.postEventAlert(
+                        "Anova sign-in expired",
+                        "Open the app and sign in again to keep monitoring your cooker.",
+                        AnovaAlertManager.NOTIFICATION_ID_AUTH
+                    )
+                }
+                if (auth.status == AuthStatus.SIGNED_IN) alertManager.cancel(AnovaAlertManager.NOTIFICATION_ID_AUTH)
+                prev = auth.status
             }
         }
     }
@@ -303,6 +349,7 @@ class AnovaRepository @Inject constructor(
                 unit         = raw.unit,
                 timerMinutes = raw.timerMinutes,
                 status       = raw.status,
+                deviceOnline = raw.deviceOnline,
                 lastUpdated  = System.currentTimeMillis()
             )
         }

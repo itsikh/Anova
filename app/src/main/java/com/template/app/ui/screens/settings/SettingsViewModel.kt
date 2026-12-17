@@ -307,8 +307,8 @@ class SettingsViewModel @Inject constructor(
     val alertScheduleFailed: StateFlow<Boolean> = anovaSettings.alertScheduleFailed.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
     val alertCookStarted: StateFlow<Boolean>    = anovaSettings.alertCookStarted.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
-    val anovaJwtExpiryMs: Long get() = firebaseAuth.anovaJwtExpiryMs
-    val anovaStoredEmail: String? get() = firebaseAuth.storedEmail
+    /** Live Anova cloud sign-in state. */
+    val anovaAuthState: StateFlow<com.template.app.anova.cloud.AuthState> = firebaseAuth.authState
 
     fun setTempUnitCelsius(v: Boolean) = viewModelScope.launch { anovaSettings.setTempUnitCelsius(v) }
     fun setAppTheme(t: String)         = viewModelScope.launch { anovaSettings.setAppTheme(t) }

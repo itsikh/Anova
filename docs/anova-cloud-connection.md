@@ -192,8 +192,18 @@ connect() called
            └─ openWebSocket(firebaseIdToken)
 ```
 
-The ID token is refreshed automatically on every `connect()`. Auto-reconnect on failure (5s delay)
-also calls `connect()`, so the token is always fresh.
+The ID token is refreshed automatically on every `connect()` and every reconnect attempt.
+
+### Reconnect behaviour
+- Unexpected drop → `RECONNECTING`; retries at +5 s, +15 s, then the user schedule
+  (default 1, 3, 6 min — `ReconnectPolicy.scheduleMs`). Offline alert only after all fail.
+- A waiting retry fires immediately when Android reports a usable network again.
+- Default network change (e.g. Wi-Fi → mobile) while connected → proactive reconnect. The server
+  ignores WebSocket pings, so without this a socket can sit half-open indefinitely.
+- Server rejects the socket with an auth-like code (HTTP 401/403, close 1008/4xxx) → one retry
+  with a freshly refreshed ID token.
+- Refresh token permanently rejected → stop retrying, `authState = EXPIRED`, prompt to sign in.
+- Each socket has its own listener; callbacks from a replaced/closed socket are ignored.
 
 ---
 

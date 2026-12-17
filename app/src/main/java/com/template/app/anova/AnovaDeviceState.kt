@@ -10,7 +10,12 @@ data class AnovaDeviceState(
     val status: AnovaStatus = AnovaStatus.UNKNOWN,
     val deviceName: String? = null,
     val lastUpdated: Long = 0L,
-    val connectionError: String? = null
+    val connectionError: String? = null,
+    /**
+     * Cloud only: false when the Anova cloud reports the cooker itself as offline (unplugged,
+     * off its Wi-Fi). The app can be connected to the cloud while the cooker is unreachable.
+     */
+    val deviceOnline: Boolean? = null
 )
 
 enum class ConnectionState {

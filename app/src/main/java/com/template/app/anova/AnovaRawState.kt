@@ -6,5 +6,7 @@ data class AnovaRawState(
     val targetTemp: Float? = null,
     val unit: TempUnit = TempUnit.CELSIUS,
     val timerMinutes: Int?,
-    val status: AnovaStatus = AnovaStatus.UNKNOWN
+    val status: AnovaStatus = AnovaStatus.UNKNOWN,
+    /** Cloud only: whether the cooker itself is online. Null when unknown. */
+    val deviceOnline: Boolean? = null
 )

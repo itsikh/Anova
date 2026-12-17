@@ -24,7 +24,11 @@
 
     <!-- Foreground service -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- connectedDevice (not dataSync): dataSync is capped at ~6h per 24h on Android 15+,
+         which killed long cooks (#28). connectedDevice has no time limit; on Android 14+ it
+         requires one of several permissions — CHANGE_NETWORK_STATE is a normal (auto-granted) one. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
 
     <!-- Background monitoring restart on boot -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
@@ -77,7 +81,7 @@
         <service
             android:name=".service.AnovaMonitorService"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="connectedDevice" />
 
         <!-- Notification action receiver (Stop cook, +1 hour) -->
         <receiver
