@@ -2,6 +2,8 @@ package com.template.app.anova
 
 import android.content.Context
 import android.content.Intent
+import com.template.app.anova.cloud.AccessTokenStatus
+import com.template.app.anova.cloud.AnovaAccessToken
 import com.template.app.anova.cloud.AnovaCloudTransport
 import com.template.app.anova.cloud.AnovaFirebaseAuth
 import com.template.app.anova.cloud.AuthStatus
@@ -46,6 +48,8 @@ class AnovaRepository @Inject constructor(
     private val secureKeyManager: SecureKeyManager,
     private val alertManager: AnovaAlertManager,
     private val firebaseAuth: AnovaFirebaseAuth,
+    val accessToken: AnovaAccessToken,
+    private val temperatureAlarms: TemperatureAlarms,
     @ApplicationContext private val context: Context
 ) {
     companion object {
@@ -64,11 +68,17 @@ class AnovaRepository @Inject constructor(
     private var currentPollIntervalMs = AnovaSettings.DEFAULT_REMOTE_POLL_MS
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
-    // Alert de-dup state
-    private var minAlertFired = false
-    private var maxAlertFired = false
+    // Event-alert state
     private var prevStatus = AnovaStatus.UNKNOWN
-    private var lastHistorySampleMs = 0L
+    @Volatile private var lastHistorySampleMs = 0L
+    /** When this app last asked the cooker to stop — so a manual stop isn't reported as "finished". */
+    @Volatile private var userStopAtMs = 0L
+    /** Display preference, cached for notifications/widget formatting. */
+    /** User's display-unit preference (mirrors settings), for non-Compose consumers like the widget. */
+    @Volatile var preferCelsius = true
+        private set
+    /** Last values pushed to the widget, to avoid redrawing it on every state push. */
+    @Volatile private var lastWidgetKey: String? = null
 
     init {
         observeTransport(bleTransport, ActiveTransport.BLUETOOTH)
@@ -77,6 +87,7 @@ class AnovaRepository @Inject constructor(
         observeCloudErrors()
         observeCloudPushes()
         observeAuthExpiry()
+        scope.launch { settings.tempUnitCelsius.collect { preferCelsius = it } }
     }
 
     // ── Public API ────────────────────────────────────────────────────────────
@@ -126,24 +137,69 @@ class AnovaRepository @Inject constructor(
     suspend fun discoverDevice(): String? = wifiTransport.discoverDevice()
 
     // ── Control ───────────────────────────────────────────────────────────────
+    // All temperatures are Celsius. Control always goes through the cloud transport — the
+    // local BLE/Wi-Fi transports are read-only in this app.
 
-    suspend fun startCook(): Boolean = cloudTransport.startCook()
+    /** Why the last control command failed, in user terms (null = unknown / generic). */
+    val lastCommandError: String? get() = cloudTransport.lastCommandError
+
+    /** Start a cook at [targetC] (null = current setpoint), with an optional timer. */
+    suspend fun startCook(targetC: Float? = null, timerSeconds: Int? = null): Boolean =
+        cloudTransport.startCook(targetC, timerSeconds)
 
     suspend fun stopCook(): Boolean {
         // Do NOT optimistically update status here — ws.send() only confirms the message
         // was enqueued in OkHttp's buffer, not that the device received or acted on it.
         // The real status change arrives via EVENT_APC_STATE push from the cloud.
+        userStopAtMs = System.currentTimeMillis()
         return cloudTransport.stopCook()
     }
 
-    suspend fun updateCook(targetTemp: Float? = null, timerSeconds: Int? = null): Boolean =
-        cloudTransport.updateCook(targetTemp, timerSeconds)
+    suspend fun setTargetTemp(targetC: Float): Boolean = cloudTransport.setTargetTemp(targetC)
 
-    /** Add 1 hour to the current timer. */
+    /** Set the timer so [seconds] remain from now. */
+    suspend fun setTimer(seconds: Int): Boolean = cloudTransport.setTimer(seconds)
+
+    /** Add 1 hour to the remaining time (or start a 1-hour timer if none is set). */
     suspend fun addHour(): Boolean {
-        val currentMin = _deviceState.value.timerMinutes ?: return false
-        val newSeconds = (currentMin + 60) * 60
-        return cloudTransport.updateCook(timerSeconds = newSeconds)
+        val remainingMin = _deviceState.value.timerMinutes ?: 0
+        return setTimer((remainingMin + 60) * 60)
+    }
+
+    /**
+     * Make sure there is a live connection, connecting if needed. Used by work that runs
+     * without the UI (scheduled cooks, notification actions) when the process may have been
+     * restarted and is not connected yet. Returns false if not connected within [timeoutMs].
+     */
+    suspend fun ensureConnected(timeoutMs: Long = 60_000L): Boolean = withTimeoutOrNull(timeoutMs) {
+        // Commands always go through the cloud transport, so "connected" must mean the cloud
+        // is connected — not just the aggregate state, which can be CONNECTED via local
+        // Wi-Fi/BLE (AUTO mode with a saved IP, or BLE mode) while the cloud socket is down.
+        if (cloudTransport.connectionState.value == ConnectionState.CONNECTED) return@withTimeoutOrNull true
+        if (_deviceState.value.connectionState == ConnectionState.DISCONNECTED) connect()
+        _deviceState.first { it.connectionState == ConnectionState.CONNECTED }
+        if (_activeTransport.value != ActiveTransport.CLOUD &&
+            cloudTransport.connectionState.value == ConnectionState.DISCONNECTED) {
+            openCloudForControl()
+        }
+        cloudTransport.connectionState.first { it == ConnectionState.CONNECTED }
+        true
+    } ?: false
+
+    /**
+     * Opens the cloud socket alongside an active local transport, for sending commands. Its
+     * state pushes are ignored while the local transport is the active one (see
+     * observeTransport), so the displayed state keeps coming from the local link.
+     */
+    private suspend fun openCloudForControl() {
+        val email = settings.cloudEmail.first()
+        AppLogger.i(TAG, "Local transport active — opening cloud connection for control")
+        if (email.isBlank()) {
+            cloudTransport.useGoogleSsoSession()
+        } else {
+            cloudTransport.setCredentials(email, secureKeyManager.getKey(KEY_CLOUD_PASSWORD) ?: "")
+        }
+        cloudTransport.connect()
     }
 
     // ── Connection helpers ────────────────────────────────────────────────────
@@ -174,7 +230,8 @@ class AnovaRepository @Inject constructor(
         // No saved local IP but a cloud account is configured: go straight to the cloud.
         // Scanning the whole subnet on every connect is slow and pointless for cloud-only
         // cookers (e.g. Precision Cooker 3.0). The Scan button still finds a local device.
-        val hasCloudAccount = email.isNotBlank() || firebaseAuth.authState.value.status != AuthStatus.SIGNED_OUT
+        val hasCloudAccount = accessToken.isConfigured() || email.isNotBlank() ||
+            firebaseAuth.authState.value.status != AuthStatus.SIGNED_OUT
         if (ip.isBlank() && hasCloudAccount) {
             AppLogger.i(TAG, "AUTO: no saved local IP, cloud account present — connecting via cloud")
             switchToCloud(email, password, remoteMs)
@@ -237,11 +294,11 @@ class AnovaRepository @Inject constructor(
                 when (state) {
                     ConnectionState.CONNECTED    -> { _deviceState.update { it.copy(connectionError = null) }; purgeOldHistory(); startPolling() }
                     ConnectionState.RECONNECTING -> {
-                        // Lost connection but auto-retry is in progress — clear live readings
-                        // but do NOT fire the offline notification yet.
+                        // Lost connection but auto-retry is in progress. Keep the last readings
+                        // on screen (the UI marks them stale via lastUpdated) — most drops last
+                        // seconds and blanking everything looks like a failure. No offline
+                        // notification yet.
                         stopPolling()
-                        _deviceState.update { it.copy(currentTemp = null, targetTemp = null, timerMinutes = null, status = AnovaStatus.UNKNOWN, deviceOnline = null) }
-                        alertManager.cancelCookNotification()
                     }
                     ConnectionState.DISCONNECTED -> {
                         stopPolling()
@@ -250,8 +307,9 @@ class AnovaRepository @Inject constructor(
                         // A user-initiated disconnect or a connect-time failure goes
                         // CONNECTED/CONNECTING → DISCONNECTED and must stay silent.
                         // An expired sign-in has its own notification (observeAuthExpiry).
-                        val shouldNotify = prevConnectionState == ConnectionState.RECONNECTING &&
-                            firebaseAuth.authState.value.status != AuthStatus.EXPIRED
+                        val authBlocked = accessToken.usable() == null &&
+                            firebaseAuth.authState.value.status == AuthStatus.EXPIRED
+                        val shouldNotify = prevConnectionState == ConnectionState.RECONNECTING && !authBlocked
                         _deviceState.update { it.copy(currentTemp = null, targetTemp = null, timerMinutes = null, status = AnovaStatus.UNKNOWN, deviceOnline = null) }
                         alertManager.cancelCookNotification()
                         if (shouldNotify) checkAlert(settings.alertDeviceOffline) {
@@ -284,10 +342,30 @@ class AnovaRepository @Inject constructor(
      * clearly — otherwise the app just silently stops updating.
      */
     private fun observeAuthExpiry() {
+        // Official API access token rejected: the app falls back to the account login (if any),
+        // but the user should replace the token.
+        scope.launch {
+            accessToken.status.collect { st ->
+                when (st) {
+                    AccessTokenStatus.REJECTED -> alertManager.postEventAlert(
+                        "Anova access token rejected",
+                        if (firebaseAuth.authState.value.status == AuthStatus.SIGNED_IN)
+                            "Using your Anova account login for now. Create a new token in the Anova Oven app and paste it in Connection settings."
+                        else
+                            "Create a new token in the Anova Oven app (More → Developer) and paste it in Connection settings.",
+                        AnovaAlertManager.NOTIFICATION_ID_AUTH
+                    )
+                    AccessTokenStatus.WORKING -> alertManager.cancel(AnovaAlertManager.NOTIFICATION_ID_AUTH)
+                    else -> Unit
+                }
+            }
+        }
         scope.launch {
             var prev = firebaseAuth.authState.value.status
             firebaseAuth.authState.collect { auth ->
-                if (auth.status == AuthStatus.EXPIRED && prev == AuthStatus.SIGNED_IN) {
+                // With a working access token the account login is only a fallback — its
+                // expiry is shown in Connection settings, not worth an alert.
+                if (auth.status == AuthStatus.EXPIRED && prev == AuthStatus.SIGNED_IN && accessToken.usable() == null) {
                     alertManager.postEventAlert(
                         "Anova sign-in expired",
                         "Open the app and sign in again to keep monitoring your cooker.",
@@ -353,24 +431,54 @@ class AnovaRepository @Inject constructor(
                 lastUpdated  = System.currentTimeMillis()
             )
         }
+        try {
+            temperatureAlarms.onState(_deviceState.value)
+        } catch (e: Exception) {
+            AppLogger.e(TAG, "Alarm evaluation error: ${e.message}")
+        }
         checkAlerts(prev, raw)
         maybeLogHistory(raw)
         updateCookNotification(raw)
-        scope.launch { AnovaWidgetReceiver().glanceAppWidget.updateAll(context) }
+        updateWidget()
+    }
+
+    private fun updateWidget() {
+        val s = _deviceState.value
+        val key = "${s.connectionState}|${s.status}|${s.currentTemp?.let { "%.1f".format(it) }}|" +
+            "${s.targetTemp}|${s.timerMinutes}|${s.unit}|$preferCelsius"
+        if (key == lastWidgetKey) return
+        lastWidgetKey = key
+        scope.launch {
+            try { AnovaWidgetReceiver().glanceAppWidget.updateAll(context) }
+            catch (e: Exception) { AppLogger.w(TAG, "Widget update failed: ${e.message}") }
+        }
+    }
+
+    /** Format a temperature (in [unit]) in the user's preferred unit, e.g. "62.5°C". */
+    private fun fmtTemp(value: Float, unit: TempUnit): String {
+        val to = if (preferCelsius) TempUnit.CELSIUS else TempUnit.FAHRENHEIT
+        return "%.1f%s".format(Temperatures.convert(value, unit, to), to.symbol)
     }
 
     // ── Alerts ────────────────────────────────────────────────────────────────
 
     private fun checkAlerts(prev: AnovaDeviceState, raw: AnovaRawState) {
-        val temp = raw.currentTemp ?: return
+        raw.currentTemp ?: return
 
-        // Threshold alerts — these use the caller's thresholds from AnovaViewModel;
-        // handled in AnovaViewModel.checkThresholds(). Here we handle event alerts.
+        // Min/max threshold alarms are handled by TemperatureAlarms. Here: event alerts.
 
-        // Cook finished: was running, now stopped, timer was counting
+        // Cook ended: was running, now stopped.
         if (prev.status == AnovaStatus.RUNNING && raw.status == AnovaStatus.STOPPED) {
-            checkAlert(settings.alertCookFinished) {
-                alertManager.postEventAlert("Cook finished", "Your Anova cook has completed.", AnovaAlertManager.NOTIFICATION_ID_COOK_DONE)
+            val stoppedByUs = System.currentTimeMillis() - userStopAtMs < 2 * 60_000L
+            val timerRanOut = (prev.timerMinutes ?: Int.MAX_VALUE) <= 1
+            when {
+                timerRanOut -> checkAlert(settings.alertCookFinished) {
+                    alertManager.postEventAlert("Cook finished", "The timer has run out — your Anova cook is done.", AnovaAlertManager.NOTIFICATION_ID_COOK_DONE)
+                }
+                // Stopped from the cooker itself or another app: still worth knowing.
+                !stoppedByUs -> checkAlert(settings.alertCookFinished) {
+                    alertManager.postEventAlert("Cook stopped", "Your Anova cook was stopped.", AnovaAlertManager.NOTIFICATION_ID_COOK_DONE)
+                }
             }
             alertManager.cancelCookNotification()
         }
@@ -384,16 +492,16 @@ class AnovaRepository @Inject constructor(
             }
         }
 
-        // Temperature reached target
+        // Temperature reached target (while cooking)
         val target = raw.targetTemp
-        if (target != null && prev.currentTemp != null && raw.currentTemp != null) {
+        if (raw.status == AnovaStatus.RUNNING && target != null && prev.currentTemp != null) {
             val reachedNow = raw.currentTemp >= target - 0.3f
-            val wasBelow = prev.currentTemp < target - 0.3f
+            val wasBelow = Temperatures.convert(prev.currentTemp, prev.unit, raw.unit) < target - 0.3f
             if (wasBelow && reachedNow) {
                 checkAlert(settings.alertTempTarget) {
                     alertManager.postEventAlert(
-                        "Target temp %.1f%s reached".format(target, raw.unit.symbol),
-                        "Water is up to temperature — cook timer is running",
+                        "Target temp ${fmtTemp(target, raw.unit)} reached",
+                        "Water is up to temperature.",
                         AnovaAlertManager.NOTIFICATION_ID_TEMP_TARGET
                     )
                 }
@@ -409,30 +517,56 @@ class AnovaRepository @Inject constructor(
         }
     }
 
+    /** The live cook notification for [state], in the user's preferred unit. */
+    fun buildCookNotification(state: AnovaDeviceState = _deviceState.value): android.app.Notification {
+        val to = if (preferCelsius) TempUnit.CELSIUS else TempUnit.FAHRENHEIT
+        return alertManager.buildCookNotification(
+            state.currentTemp?.let { Temperatures.convert(it, state.unit, to) },
+            state.targetTemp?.let { Temperatures.convert(it, state.unit, to) },
+            state.timerMinutes, to.symbol
+        )
+    }
+
     private fun updateCookNotification(raw: AnovaRawState) {
         if (raw.status == AnovaStatus.RUNNING) {
-            alertManager.updateCookNotification(raw.currentTemp, raw.targetTemp, raw.timerMinutes, raw.unit.symbol)
+            val to = if (preferCelsius) TempUnit.CELSIUS else TempUnit.FAHRENHEIT
+            alertManager.updateCookNotification(
+                raw.currentTemp?.let { Temperatures.convert(it, raw.unit, to) },
+                raw.targetTemp?.let { Temperatures.convert(it, raw.unit, to) },
+                raw.timerMinutes, to.symbol
+            )
         }
     }
 
     // ── History ───────────────────────────────────────────────────────────────
 
+    @Volatile private var historySampleMs = AnovaSettings.DEFAULT_HISTORY_SAMPLE_MS
+    init { scope.launch { settings.historySampleMs.collect { historySampleMs = it } } }
+
     private fun maybeLogHistory(raw: AnovaRawState) {
         val temp = raw.currentTemp ?: return
-        scope.launch {
-            val sampleIntervalMs = settings.historySampleMs.first()
-            val now = System.currentTimeMillis()
-            if (now - lastHistorySampleMs < sampleIntervalMs) return@launch
+        val now = System.currentTimeMillis()
+        // Decide synchronously: pushes can arrive back-to-back, and checking inside a
+        // launched coroutine let several of them through, writing duplicate samples.
+        synchronized(this) {
+            if (now - lastHistorySampleMs < historySampleMs) return
             lastHistorySampleMs = now
-            readingDao.insert(
-                TemperatureReading(
-                    timestamp    = now,
-                    temperature  = temp,
-                    unit         = raw.unit.name,
-                    status       = raw.status.name.lowercase(),
-                    timerMinutes = raw.timerMinutes
+        }
+        scope.launch {
+            try {
+                readingDao.insert(
+                    TemperatureReading(
+                        timestamp    = now,
+                        temperature  = temp,
+                        unit         = if (raw.unit == TempUnit.FAHRENHEIT) "F" else "C",
+                        status       = raw.status.name.lowercase(),
+                        timerMinutes = raw.timerMinutes,
+                        targetTemp   = raw.targetTemp
+                    )
                 )
-            )
+            } catch (e: Exception) {
+                AppLogger.e(TAG, "History write failed: ${e.message}")
+            }
         }
     }
 

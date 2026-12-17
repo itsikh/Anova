@@ -67,6 +67,8 @@ class AnovaSettings @Inject constructor(
         val KEY_THRESHOLD_MAX_ENABLED = booleanPreferencesKey("threshold_max_enabled")
         val KEY_THRESHOLD_MAX_TEMP    = stringPreferencesKey("threshold_max_temp")
         val KEY_THRESHOLD_AUTO_PCT    = floatPreferencesKey("threshold_auto_pct")
+        /** True once thresholds are stored in Celsius (they used to follow the display unit). */
+        val KEY_THRESHOLDS_CELSIUS    = booleanPreferencesKey("thresholds_in_celsius")
 
         // Defaults
         const val DEFAULT_LOCAL_POLL_MS   = 2_000L
@@ -165,6 +167,9 @@ class AnovaSettings @Inject constructor(
     val thresholdMaxTemp:    Flow<Float>   = store.data.map { it[KEY_THRESHOLD_MAX_TEMP]?.toFloatOrNull() ?: 100f }
     /** Fraction below the target temp that triggers the auto min alert. Default 0.10 = 10%. */
     val thresholdAutoPct:    Flow<Float>   = store.data.map { it[KEY_THRESHOLD_AUTO_PCT] ?: DEFAULT_THRESHOLD_AUTO_PCT }
+
+    val thresholdsInCelsius: Flow<Boolean> = store.data.map { it[KEY_THRESHOLDS_CELSIUS] ?: false }
+    suspend fun setThresholdsInCelsius(on: Boolean) = store.edit { it[KEY_THRESHOLDS_CELSIUS] = on }
 
     suspend fun setThresholdAutoPct(pct: Float) = store.edit { it[KEY_THRESHOLD_AUTO_PCT] = pct }
 

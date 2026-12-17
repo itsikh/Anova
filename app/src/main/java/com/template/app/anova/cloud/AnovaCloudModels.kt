@@ -52,7 +52,11 @@ data class WsResponse(
     @SerializedName("requestId") val requestId: String?,
     @SerializedName("payload")   val payload: WsResponsePayload?
 )
-data class WsResponsePayload(@SerializedName("status") val status: String?)
+data class WsResponsePayload(
+    @SerializedName("status") val status: String?,
+    /** e.g. "unauthorized" when an access token may not use the command. */
+    @SerializedName("error")  val error: String? = null
+)
 
 // EVENT_APC_WIFI_LIST
 // payload is a list of connected devices

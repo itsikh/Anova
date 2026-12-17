@@ -3,6 +3,11 @@ package com.template.app.anova
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
+/**
+ * A connection to the cooker. All temperatures passed to control methods are **Celsius**.
+ * Control methods return true only when the command was accepted; transports that don't
+ * support control (local BLE/Wi-Fi, read-only) keep the defaults.
+ */
 interface AnovaTransport {
     val connectionState: StateFlow<ConnectionState>
     val deviceName: StateFlow<String?>
@@ -17,15 +22,14 @@ interface AnovaTransport {
     fun connect(address: String? = null)
     fun disconnect()
 
-    /** Send a start-cook command. Returns true if accepted. Default: not supported. */
-    suspend fun startCook(): Boolean = false
+    /** Start a cook at [targetC] (null = current setpoint) with an optional timer. */
+    suspend fun startCook(targetC: Float? = null, timerSeconds: Int? = null): Boolean = false
 
-    /** Send a stop-cook command. Returns true if accepted. Default: not supported. */
     suspend fun stopCook(): Boolean = false
 
-    /**
-     * Update cook parameters. Pass null to leave a parameter unchanged.
-     * Returns true if accepted. Default: not supported.
-     */
-    suspend fun updateCook(targetTemp: Float? = null, timerSeconds: Int? = null): Boolean = false
+    /** Change the setpoint without starting/stopping. */
+    suspend fun setTargetTemp(targetC: Float): Boolean = false
+
+    /** Set the timer so that [seconds] remain from now. */
+    suspend fun setTimer(seconds: Int): Boolean = false
 }

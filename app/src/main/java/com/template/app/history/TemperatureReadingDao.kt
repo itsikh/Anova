@@ -15,6 +15,9 @@ interface TemperatureReadingDao {
     @Query("SELECT * FROM temperature_readings ORDER BY timestamp DESC LIMIT :limit")
     fun getRecentReadings(limit: Int = 500): Flow<List<TemperatureReading>>
 
+    @Query("SELECT * FROM temperature_readings WHERE timestamp >= :from ORDER BY timestamp ASC")
+    fun getReadingsSince(from: Long): Flow<List<TemperatureReading>>
+
     @Query("SELECT * FROM temperature_readings WHERE timestamp BETWEEN :from AND :to ORDER BY timestamp ASC")
     suspend fun getReadingsInRange(from: Long, to: Long): List<TemperatureReading>
 

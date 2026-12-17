@@ -40,6 +40,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.template.app.anova.AnovaSettings
 import com.template.app.anova.ConnectionMode
+import com.template.app.anova.cloud.AccessTokenStatus
 import com.template.app.anova.cloud.AuthStatus
 
 @Composable
@@ -56,6 +57,10 @@ fun ConnectionSettingsDialog(
     authStatus: AuthStatus = AuthStatus.SIGNED_OUT,
     signedInEmail: String? = null,
     onSignOut: (() -> Unit)? = null,
+    accessTokenStatus: AccessTokenStatus = AccessTokenStatus.NOT_SET,
+    /** Returns an error message, or null when saved. */
+    onSaveAccessToken: ((String) -> String?)? = null,
+    onRemoveAccessToken: (() -> Unit)? = null,
     onSeedRefreshToken: ((token: String, email: String?) -> Unit)? = null,
     onSave: (ip: String, email: String, password: String, localMs: Long, remoteMs: Long) -> Unit,
     onDismiss: () -> Unit
@@ -73,6 +78,9 @@ fun ConnectionSettingsDialog(
     var refreshTokenInput by remember { mutableStateOf("") }
     var tokenEmail        by remember { mutableStateOf("") }
 
+    var accessTokenInput by remember { mutableStateOf("") }
+    var accessTokenError by remember { mutableStateOf<String?>(null) }
+
     LaunchedEffect(scannedIp) { if (scannedIp != null) ip = scannedIp }
 
     AlertDialog(
@@ -82,8 +90,56 @@ fun ConnectionSettingsDialog(
             Column(modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
 
+                if (needsCloud && onSaveAccessToken != null) {
+                    SectionHeader("Official Anova API (recommended)")
+                    val (statusText, isError) = when (accessTokenStatus) {
+                        AccessTokenStatus.NOT_SET  -> "No access token saved." to false
+                        AccessTokenStatus.SAVED    -> "Access token saved." to false
+                        AccessTokenStatus.WORKING  -> "Connected with your access token." to false
+                        AccessTokenStatus.REJECTED -> "Anova rejected this access token — create a new one." to true
+                    }
+                    Card(colors = CardDefaults.cardColors(containerColor =
+                        if (isError) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer),
+                        modifier = Modifier.fillMaxWidth()) {
+                        Text(statusText, style = MaterialTheme.typography.bodySmall,
+                            color = if (isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(10.dp))
+                    }
+                    Text(
+                        "Create a Personal Access Token in the Anova Oven app: More → Developer → " +
+                        "Personal Access Tokens. The token is used first; the account sign-in below " +
+                        "is only a fallback.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OutlinedTextField(
+                        value = accessTokenInput,
+                        onValueChange = { accessTokenInput = it; accessTokenError = null },
+                        label = { Text(if (accessTokenStatus == AccessTokenStatus.NOT_SET) "Access token (anova-…)" else "Replace access token") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        isError = accessTokenError != null,
+                        supportingText = accessTokenError?.let { { Text(it) } },
+                        modifier = Modifier.fillMaxWidth())
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = {
+                                val err = onSaveAccessToken(accessTokenInput)
+                                if (err == null) { accessTokenInput = ""; onDismiss() } else accessTokenError = err
+                            },
+                            enabled = accessTokenInput.isNotBlank(),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Save token") }
+                        if (accessTokenStatus != AccessTokenStatus.NOT_SET && onRemoveAccessToken != null) {
+                            OutlinedButton(onClick = onRemoveAccessToken, modifier = Modifier.weight(1f)) {
+                                Text("Remove", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                    HorizontalDivider()
+                }
+
                 if (needsCloud) {
-                    SectionHeader("Cloud (remote access)")
+                    SectionHeader(if (onSaveAccessToken != null) "Anova account (fallback)" else "Cloud (remote access)")
 
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
                         modifier = Modifier.fillMaxWidth()) {
@@ -92,7 +148,7 @@ fun ConnectionSettingsDialog(
                             Icon(Icons.Default.Warning, null,
                                 tint = MaterialTheme.colorScheme.onTertiaryContainer,
                                 modifier = Modifier.padding(top = 2.dp))
-                            Text("Unofficial API — may change without notice.",
+                            Text("Unofficial login — may change without notice. Used when no access token is set, or for changes the official API doesn't allow.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onTertiaryContainer)
                         }

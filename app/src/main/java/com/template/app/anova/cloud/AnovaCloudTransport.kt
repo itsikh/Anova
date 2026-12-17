@@ -10,6 +10,9 @@ import com.template.app.anova.AnovaStatus
 import com.template.app.anova.AnovaTransport
 import com.template.app.anova.ConnectionState
 import com.template.app.anova.TempUnit
+import com.template.app.anova.Temperatures
+import com.template.app.anova.AnovaStatus.RUNNING
+import com.template.app.anova.AnovaStatus.STOPPED
 import com.template.app.logging.AppLogger
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CompletableDeferred
@@ -44,10 +47,17 @@ private const val TAG = "AnovaCloud"
 private const val DEVICE_LIST_TIMEOUT_MS = 30_000L
 private const val RECONNECT_ATTEMPT_WAIT_MS = 20_000L
 private const val MIN_NETWORK_WAKE_DELAY_MS = 2_000L
+/** How long a running cook's state is held steady while a re-sent START is applied. */
+private const val RESTART_GUARD_MS = 25_000L
+private const val RESTART_CONFIRM_MS = 10_000L
+private const val TOKEN_REJECTED_MSG =
+    "Your Anova access token was rejected. Create a new one in the Anova Oven app " +
+    "(More → Developer → Personal Access Tokens) and paste it in Connection settings."
 
 @Singleton
 class AnovaCloudTransport @Inject constructor(
     private val auth: AnovaFirebaseAuth,
+    private val accessToken: AnovaAccessToken,
     private val settings: AnovaSettings,
     @ApplicationContext private val context: Context
 ) : AnovaTransport {
@@ -74,8 +84,21 @@ class AnovaCloudTransport @Inject constructor(
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
+    private val _authMode = MutableStateFlow<CloudAuthMode?>(null)
+    /**
+     * How the live connection is authenticated: the official API (access token) leads, the
+     * unofficial account login is the fallback. Null while not connected.
+     */
+    val authMode: StateFlow<CloudAuthMode?> = _authMode.asStateFlow()
+
+    /** User-facing reason the last control command failed, if known. */
+    @Volatile var lastCommandError: String? = null
+        private set
+
+    private data class CmdResult(val ok: Boolean, val error: String? = null)
+
     /** Pending RESPONSE waiters keyed by requestId. */
-    private val pendingCommands = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
+    private val pendingCommands = ConcurrentHashMap<String, CompletableDeferred<CmdResult>>()
 
     /**
      * Delayed re-send of CMD_APC_STOP. The cloud relay sometimes doesn't forward the stop
@@ -88,7 +111,23 @@ class AnovaCloudTransport @Inject constructor(
     @Volatile private var webSocket: WebSocket? = null
     @Volatile private var cookerId: String? = null
     @Volatile private var deviceType: String? = null
+    /** Last state given to consumers (may be held steady during a restart — see [restartGuardUntil]). */
     @Volatile private var cachedRawState: AnovaRawState? = null
+    /** Last state exactly as the server reported it; command logic verifies against this. */
+    @Volatile private var realState: AnovaRawState? = null
+    /**
+     * While a running cook is re-started with CMD_APC_START (how the official API changes
+     * temperature/timer), the server may briefly report it idle or without a timer. Until
+     * this time, such pushes are shown as the cook still running, so nothing downstream
+     * fires "cook stopped/started/finished" alerts or flips the notification.
+     */
+    @Volatile private var restartGuardUntil = 0L
+    /** Auth mode of the current socket. */
+    @Volatile private var socketMode: CloudAuthMode? = null
+    /** True once the current socket received the device list. */
+    @Volatile private var handshakeDone = false
+    /** Access-token handshake rejections in a row (one may be a server hiccup). */
+    @Volatile private var tokenRejections = 0
     @Volatile private var connectionTimeoutJob: Job? = null
     @Volatile private var connectJob: Job? = null
     @Volatile private var reconnectJob: Job? = null
@@ -96,6 +135,8 @@ class AnovaCloudTransport @Inject constructor(
     /** Timer node from the last state push, so [poll] can tick the remaining time down. */
     @Volatile private var lastTimerInitialSec: Int? = null
     @Volatile private var lastTimerStartedAtMs: Long? = null
+    /** Incremented on every state push, so callers can wait for a fresh one. */
+    @Volatile private var stateSeq = 0L
 
     /** True between connect() and disconnect(): the user wants to be connected. */
     @Volatile private var wanted = false
@@ -144,36 +185,32 @@ class AnovaCloudTransport @Inject constructor(
         _lastError.value = null
         _connectionState.value = ConnectionState.CONNECTING
         authRetryUsed = false
+        tokenRejections = 0
+        accessToken.retryRejected()   // an explicit connect gives a rejected token another try
 
         connectJob?.cancel()
         connectJob = scope.launch {
             try {
-                // Authenticate if needed
-                val googleToken = pendingGoogleIdToken
-                val e = email?.takeIf { it.isNotBlank() }
-                val p = password?.takeIf { it.isNotBlank() }
-
-                when {
-                    googleToken != null -> {
-                        auth.signInWithGoogleIdToken(googleToken)
-                        pendingGoogleIdToken = null
-                    }
-                    e != null && p != null -> auth.getValidToken(e, p)
-                    else -> { /* use stored session */ }
+                // Keep the account login (the fallback) signed in when the user supplied
+                // credentials. With an access token it must not block connecting.
+                try {
+                    prepareAccountSession()
+                } catch (ex: kotlinx.coroutines.CancellationException) {
+                    throw ex
+                } catch (ex: Exception) {
+                    if (accessToken.usable() == null) throw ex
+                    AppLogger.w(TAG, "Account sign-in failed (${ex.message}) — continuing with access token")
                 }
 
-                // The WebSocket requires the Firebase ID token (1-hour lifetime),
-                // NOT the Anova JWT. The Anova JWT causes a 1005 close.
-                when (val result = auth.obtainIdToken()) {
-                    is TokenResult.Ok -> openWebSocket(result.idToken)
-                    is TokenResult.Unavailable -> {
+                when (val c = obtainCredential()) {
+                    is Cred.Ok -> openWebSocket(c.token, c.mode)
+                    is Cred.Unavailable -> {
                         // Network / server hiccup: keep trying in the background.
-                        AppLogger.w(TAG, "Token unavailable at connect — ${result.message}")
-                        _lastError.value = result.message
+                        AppLogger.w(TAG, "Token unavailable at connect — ${c.message}")
+                        _lastError.value = c.message
                         startReconnectBackoff()
                     }
-                    is TokenResult.SessionExpired -> failAuth(auth.lastSignInError ?: result.message)
-                    is TokenResult.NotSignedIn    -> failAuth(auth.lastSignInError ?: result.message)
+                    is Cred.Dead -> failAuth(c.message)
                 }
             } catch (ex: kotlinx.coroutines.CancellationException) {
                 throw ex
@@ -185,9 +222,54 @@ class AnovaCloudTransport @Inject constructor(
         }
     }
 
+    private suspend fun prepareAccountSession() {
+        val googleToken = pendingGoogleIdToken
+        val e = email?.takeIf { it.isNotBlank() }
+        val p = password?.takeIf { it.isNotBlank() }
+        when {
+            googleToken != null -> {
+                auth.signInWithGoogleIdToken(googleToken)
+                pendingGoogleIdToken = null
+            }
+            e != null && p != null -> auth.getValidToken(e, p)
+            else -> { /* use stored session */ }
+        }
+    }
+
+    private sealed interface Cred {
+        data class Ok(val token: String, val mode: CloudAuthMode) : Cred
+        data class Unavailable(val message: String) : Cred
+        data class Dead(val message: String) : Cred
+    }
+
+    /**
+     * The credential to connect with: the official access token if one is saved (and not
+     * rejected), otherwise the account login's Firebase ID token (1-hour lifetime — not the
+     * Anova JWT, which the server closes with 1005).
+     */
+    private suspend fun obtainCredential(): Cred {
+        accessToken.usable()?.let { return Cred.Ok(it, CloudAuthMode.TOKEN) }
+        val tokenRejected = accessToken.status.value == AccessTokenStatus.REJECTED
+        return when (val r = auth.obtainIdToken()) {
+            is TokenResult.Ok -> Cred.Ok(r.idToken, CloudAuthMode.ACCOUNT)
+            is TokenResult.Unavailable -> Cred.Unavailable(r.message)
+            is TokenResult.SessionExpired -> Cred.Dead(auth.lastSignInError ?: r.message)
+            is TokenResult.NotSignedIn ->
+                Cred.Dead(if (tokenRejected) TOKEN_REJECTED_MSG else (auth.lastSignInError ?: r.message))
+        }
+    }
+
+    private suspend fun openWithCredential() {
+        when (val c = obtainCredential()) {
+            is Cred.Ok -> openWebSocket(c.token, c.mode)
+            is Cred.Dead -> failAuth(c.message)
+            is Cred.Unavailable -> { _lastError.value = c.message; startReconnectBackoff() }
+        }
+    }
+
     /** Authentication can't succeed without the user — stop and explain, don't retry. */
     private fun failAuth(reason: String) {
-        AppLogger.e(TAG, "No Firebase token — $reason")
+        AppLogger.e(TAG, "Not authenticated — $reason")
         reconnectJob?.cancel()
         reconnectJob = null
         closeSocket("Auth failed")
@@ -208,6 +290,9 @@ class AnovaCloudTransport @Inject constructor(
         cookerId = null
         deviceType = null
         cachedRawState = null
+        realState = null
+        restartGuardUntil = 0L
+        _authMode.value = null
         lastTimerInitialSec = null
         lastTimerStartedAtMs = null
         _connectionState.value = ConnectionState.DISCONNECTED
@@ -222,7 +307,7 @@ class AnovaCloudTransport @Inject constructor(
         webSocket = null
         ws?.close(1000, reason)
         // Fail any commands still waiting on this socket rather than letting them time out.
-        pendingCommands.values.forEach { it.complete(false) }
+        pendingCommands.values.forEach { it.complete(CmdResult(false, "connection closed")) }
         pendingCommands.clear()
     }
 
@@ -260,19 +345,17 @@ class AnovaCloudTransport @Inject constructor(
                 if (woke != null) AppLogger.i(TAG, "Network available — retrying now")
                 if (!isActive || !wanted) return@launch
 
-                when (val result = auth.obtainIdToken()) {
-                    is TokenResult.Ok -> openWebSocket(result.idToken)
-                    is TokenResult.Unavailable -> {
-                        AppLogger.w(TAG, "Attempt ${i + 1}: token unavailable — ${result.message}")
-                        _lastError.value = result.message
+                when (val c = obtainCredential()) {
+                    is Cred.Ok -> openWebSocket(c.token, c.mode)
+                    is Cred.Unavailable -> {
+                        AppLogger.w(TAG, "Attempt ${i + 1}: token unavailable — ${c.message}")
+                        _lastError.value = c.message
                         continue
                     }
-                    is TokenResult.SessionExpired, is TokenResult.NotSignedIn -> {
-                        val msg = (result as? TokenResult.SessionExpired)?.message
-                            ?: (result as TokenResult.NotSignedIn).message
+                    is Cred.Dead -> {
                         // Don't hold the user in "Reconnecting…" for 10 minutes on a dead session.
                         reconnectJob = null
-                        failAuth(msg)
+                        failAuth(c.message)
                         return@launch
                     }
                 }
@@ -375,21 +458,44 @@ class AnovaCloudTransport @Inject constructor(
         return (initial - elapsedSec).coerceAtLeast(0) / 60
     }
 
-    override suspend fun startCook(): Boolean {
+    private val isRunning get() = realState?.status == RUNNING
+    private val usingToken get() = socketMode == CloudAuthMode.TOKEN
+
+    /**
+     * Start a cook. All temperatures in this API are Celsius — the official client always
+     * sends `unit: "C"`, which avoids any mismatch with the unit shown on the cooker.
+     * [targetC] defaults to the current setpoint; [timerSeconds] null/0 = no timer.
+     * If a cook is already running this changes it, without "stopped/started" side effects.
+     */
+    override suspend fun startCook(targetC: Float?, timerSeconds: Int?): Boolean {
+        lastCommandError = null
         stopRetryJob?.cancel()   // user deliberately starting — don't let a pending stop retry fire
         stopRetryJob = null
         val id = cookerId ?: return false
         val type = deviceType ?: return false
-        // Use the last known target temp; fall back to 60°C if no state yet.
-        val target = cachedRawState?.targetTemp?.toDouble() ?: 60.0
-        val unit = if (cachedRawState?.unit == TempUnit.FAHRENHEIT) "F" else "C"
-        return sendCommand("CMD_APC_START", mapOf(
+        // "Keep current setpoint": CONNECTED is reported when the device list arrives, before
+        // the first state push, so on a fresh connection (e.g. a scheduled start that just
+        // woke the app) wait for the setpoint rather than guessing one.
+        val target = targetC
+            ?: cachedRawState?.targetTemp
+            ?: run { awaitFirstState(); cachedRawState?.targetTemp }
+            ?: run {
+                AppLogger.w(TAG, "startCook: no target given and the cooker's setpoint is unknown")
+                return false
+            }
+        val timer = timerSeconds?.takeIf { it > 0 }
+        if (isRunning) return restartRunningCook(target, timer)
+        val payload = mutableMapOf<String, Any?>(
             "cookerId" to id, "type" to type,
-            "targetTemperature" to target, "unit" to unit
-        ))
+            "targetTemperature" to clampTarget(target), "unit" to "C"
+        )
+        if (timer != null) payload["timer"] = timer
+        return sendCommand("CMD_APC_START", payload)
     }
 
     override suspend fun stopCook(): Boolean {
+        lastCommandError = null
+        restartGuardUntil = 0L   // a deliberate stop must show immediately
         val id = cookerId ?: return false
         val type = deviceType ?: return false
         val payload = mapOf("cookerId" to id, "type" to type)
@@ -399,7 +505,7 @@ class AnovaCloudTransport @Inject constructor(
             // The Anova cloud updates its shadow state to "idle" immediately, but the actual
             // stop command reaches the physical device asynchronously and is unreliable —
             // confirmed by protocol testing: first stop often doesn't stop the heating element.
-            // Re-send at +5 s and +10 s to guarantee delivery. The UI is unaffected because
+            // Re-send at +5 s and +15 s to guarantee delivery. The UI is unaffected because
             // the shadow state is already "idle" and these fire quietly in the background.
             stopRetryJob?.cancel()
             stopRetryJob = scope.launch {
@@ -415,41 +521,129 @@ class AnovaCloudTransport @Inject constructor(
         return result
     }
 
-    override suspend fun updateCook(targetTemp: Float?, timerSeconds: Int?): Boolean {
+    /**
+     * Change the setpoint (Celsius).
+     *
+     * Official API (access token): CMD_APC_SET_TARGET_TEMP is "unauthorized", so a running
+     * cook is re-started with the new setpoint and its remaining time. Without a running
+     * timer, or while idle, the account login is used if available.
+     * Account login: CMD_APC_SET_TARGET_TEMP (confirmed working with `type` + `unit: "C"`).
+     */
+    override suspend fun setTargetTemp(targetC: Float): Boolean {
+        lastCommandError = null
         val id = cookerId ?: return false
         val type = deviceType ?: return false
-        var ok = true
-        if (targetTemp != null) {
-            val unit = if (cachedRawState?.unit == TempUnit.FAHRENHEIT) "F" else "C"
-            ok = sendCommand("CMD_APC_SET_TARGET_TEMP", mapOf(
-                "cookerId" to id, "type" to type,
-                "targetTemperature" to targetTemp.toDouble(), "unit" to unit
-            )) && ok
+        val payload = mapOf("cookerId" to id, "type" to type,
+            "targetTemperature" to clampTarget(targetC), "unit" to "C")
+        if (!usingToken) return sendCommand("CMD_APC_SET_TARGET_TEMP", payload)
+
+        if (!isRunning) {
+            return sendViaAccount("CMD_APC_SET_TARGET_TEMP", payload,
+                "With the official Anova API the temperature can only be changed during a cook, " +
+                "or set when you start one.")
         }
-        if (timerSeconds != null) {
-            ok = sendCommand("CMD_APC_SET_TIMER", mapOf(
-                "cookerId" to id, "type" to type, "timer" to timerSeconds
-            )) && ok
-        }
-        return ok
+        val remaining = remainingTimerSeconds()
+        if (remaining != null) return restartRunningCook(targetC, remaining)
+        // Cook without a timer: prefer the direct command via the account; otherwise
+        // re-start without a timer (guarded, and resumed if the cooker goes idle).
+        if (auth.authState.value.status == AuthStatus.SIGNED_IN &&
+            sendViaAccount("CMD_APC_SET_TARGET_TEMP", payload, "")) return true
+        lastCommandError = null
+        return restartRunningCook(targetC, null)
     }
+
+    /**
+     * Set the timer so that [seconds] remain from now.
+     *
+     * Official API: CMD_APC_SET_TIMER is "unauthorized", so a running cook is re-started with
+     * its setpoint and the new time. Account login: CMD_APC_SET_TIMER (undocumented; earlier
+     * testing saw "ok" with no effect) verified against the next state pushes, falling back
+     * to re-starting the cook the same way.
+     */
+    override suspend fun setTimer(seconds: Int): Boolean {
+        lastCommandError = null
+        val id = cookerId ?: return false
+        val type = deviceType ?: return false
+        val target = realState?.targetTemp ?: cachedRawState?.targetTemp
+        val payload = mapOf("cookerId" to id, "type" to type, "timer" to seconds)
+
+        if (usingToken) {
+            if (isRunning && target != null) return restartRunningCook(target, seconds)
+            return sendViaAccount("CMD_APC_SET_TIMER", payload,
+                "With the official Anova API the timer can only be changed during a cook, or set when you start one.")
+        }
+
+        val acked = sendCommand("CMD_APC_SET_TIMER", payload)
+        if (acked && awaitTimer(seconds)) {
+            AppLogger.i(TAG, "Timer set via CMD_APC_SET_TIMER")
+            return true
+        }
+        if (!isRunning || target == null) {
+            AppLogger.w(TAG, "SET_TIMER not confirmed and no cook running (acked=$acked)")
+            return false
+        }
+        AppLogger.w(TAG, "SET_TIMER not confirmed (acked=$acked) — re-starting the cook with the new timer")
+        return restartRunningCook(target, seconds)
+    }
+
+    /** Never send a setpoint outside the cooker's range, whatever the caller computed. */
+    private fun clampTarget(c: Float): Double =
+        c.coerceIn(Temperatures.MIN_TARGET_C, Temperatures.MAX_TARGET_C).roundTo1()
+
+    /** Wait (bounded) until at least one state push has arrived on this connection. */
+    private suspend fun awaitFirstState(timeoutMs: Long = 10_000L) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (cachedRawState == null && cookerId != null && System.currentTimeMillis() < deadline) delay(250)
+    }
+
+    /** Wait for a state push showing [seconds] remaining (or a timer of that length not yet started). */
+    private suspend fun awaitTimer(seconds: Int, timeoutMs: Long = 8_000L): Boolean {
+        val startSeq = stateSeq
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (stateSeq != startSeq && timerMatches(seconds)) return true
+            delay(250)
+        }
+        return false
+    }
+
+    private fun timerMatches(seconds: Int): Boolean {
+        val remaining = remainingTimerMinutes()
+        val initial = lastTimerInitialSec
+        return when {
+            remaining != null -> kotlin.math.abs(remaining - seconds / 60) <= 2
+            initial != null   -> kotlin.math.abs(initial - seconds) <= 120   // timer not started yet
+            else              -> false
+        }
+    }
+
+    private fun Float.roundTo1(): Double = kotlin.math.round(this * 10.0) / 10.0
 
     // ── WebSocket ─────────────────────────────────────────────────────────────
 
-    private fun openWebSocket(firebaseToken: String) {
+    private fun buildRequest(token: String, mode: CloudAuthMode): Request {
+        val url = "${AnovaCloudConfig.ANOVA_WS_BASE}?token=$token&supportedAccessories=APC,APO&platform=android"
+        return Request.Builder().url(url).apply {
+            // The official API takes the token only in the URL (as Anova's reference client).
+            if (mode == CloudAuthMode.ACCOUNT) header("Authorization", "Bearer $token")
+        }.build()
+    }
+
+    private fun openWebSocket(token: String, mode: CloudAuthMode) {
         if (!wanted) return
         // Never keep two sockets alive: the old one's callbacks would fight over state.
         closeSocket("Replaced by new connection")
 
-        // IMPORTANT: Use Firebase ID token (not Anova JWT) — Anova JWT causes 1005 close.
-        val url = "${AnovaCloudConfig.ANOVA_WS_BASE}?token=$firebaseToken&supportedAccessories=APC,APO&platform=android"
-        val request = Request.Builder()
-            .url(url)
-            .header("Authorization", "Bearer $firebaseToken")
-            .build()
-        AppLogger.i(TAG, "Opening WebSocket…")
+        // Never log the token or the URL (it contains the token).
+        AppLogger.i(TAG, "Opening WebSocket (${if (mode == CloudAuthMode.TOKEN) "official API, access token" else "account login (fallback)"})…")
+        if (mode == CloudAuthMode.TOKEN) {
+            // Length + hash fingerprint only (to diagnose a mangled paste); never the token itself.
+            AppLogger.d(TAG, "Access token: length=${token.length} fp=${AnovaAccessToken.fingerprint(token)}")
+        }
         socketNetwork = defaultNetwork
-        val ws = client.newWebSocket(request, SocketListener())
+        socketMode = mode
+        handshakeDone = false
+        val ws = client.newWebSocket(buildRequest(token, mode), SocketListener())
         webSocket = ws
         // If EVENT_APC_WIFI_LIST never arrives, stop waiting.
         connectionTimeoutJob = scope.launch {
@@ -466,22 +660,40 @@ class AnovaCloudTransport @Inject constructor(
     }
 
     /**
-     * Retry once with a freshly refreshed ID token when the server seems to have rejected
-     * the one we sent. Returns true if a retry was started.
+     * Note a rejected handshake. For the access token: one rejection may be a server hiccup,
+     * but if the account login is available, or it happens twice, stop using the token this
+     * session and fall back to the account.
+     */
+    private fun noteTokenRejection() {
+        if (socketMode != CloudAuthMode.TOKEN) return
+        tokenRejections++
+        val accountAvailable = auth.authState.value.status == AuthStatus.SIGNED_IN
+        if (accountAvailable || tokenRejections >= 2) {
+            AppLogger.w(TAG, "Access token rejected — " +
+                if (accountAvailable) "falling back to account login" else "no fallback available")
+            accessToken.markRejected()
+        } else {
+            AppLogger.w(TAG, "Access token handshake rejected — retrying once")
+        }
+    }
+
+    /**
+     * The server rejected the handshake while connecting: retry once — with the account login
+     * if the access token was rejected, or with a freshly refreshed ID token. Returns true if
+     * a retry was started.
      */
     private fun retryWithFreshToken(): Boolean {
-        if (authRetryUsed || !wanted) return false
+        if (!wanted) return false
+        if (socketMode == CloudAuthMode.TOKEN) {
+            // noteTokenRejection() already decided whether the token is still usable.
+            scope.launch { openWithCredential() }
+            return true
+        }
+        if (authRetryUsed) return false
         authRetryUsed = true
         AppLogger.i(TAG, "Server rejected the connection — retrying once with a refreshed token")
         auth.clearToken()
-        scope.launch {
-            when (val result = auth.obtainIdToken()) {
-                is TokenResult.Ok -> openWebSocket(result.idToken)
-                is TokenResult.SessionExpired -> failAuth(result.message)
-                is TokenResult.NotSignedIn -> failAuth(result.message)
-                is TokenResult.Unavailable -> startReconnectBackoff()
-            }
-        }
+        scope.launch { openWithCredential() }
         return true
     }
 
@@ -503,6 +715,7 @@ class AnovaCloudTransport @Inject constructor(
             ws.close(1000, "")
             if (!isCurrent(ws)) return
             AppLogger.i(TAG, "WebSocket closing (server): $code $reason")
+            if (!handshakeDone && ReconnectPolicy.looksLikeAuthRejection(code)) noteTokenRejection()
             if (_connectionState.value == ConnectionState.CONNECTING) {
                 webSocket = null
                 connectionTimeoutJob?.cancel()
@@ -524,7 +737,9 @@ class AnovaCloudTransport @Inject constructor(
             when (_connectionState.value) {
                 ConnectionState.DISCONNECTED -> Unit
                 ConnectionState.CONNECTING   -> _connectionState.value = ConnectionState.DISCONNECTED
-                // Unexpected close while connected (or mid-retry) — retry silently.
+                // Server closed a working connection (Anova closes idle sockets after 30 min) —
+                // reconnect straight away, silently.
+                ConnectionState.CONNECTED -> startReconnectBackoff(immediateFirstAttempt = true)
                 else -> startReconnectBackoff()
             }
         }
@@ -538,6 +753,7 @@ class AnovaCloudTransport @Inject constructor(
             connectionTimeoutJob?.cancel()
             connectionTimeoutJob = null
             if (httpCode != null && ReconnectPolicy.looksLikeAuthRejection(httpCode)) {
+                noteTokenRejection()
                 auth.clearToken()   // make the next attempt mint a fresh ID token
                 if (_connectionState.value == ConnectionState.CONNECTING && retryWithFreshToken()) return
             }
@@ -575,8 +791,14 @@ class AnovaCloudTransport @Inject constructor(
             connectionTimeoutJob?.cancel()
             connectionTimeoutJob = null
             _lastError.value = null
+            if (!handshakeDone) {
+                handshakeDone = true
+                tokenRejections = 0
+                _authMode.value = socketMode
+                if (socketMode == CloudAuthMode.TOKEN) accessToken.markWorking()
+            }
             _connectionState.value = ConnectionState.CONNECTED
-            AppLogger.i(TAG, "Connected — cookerId=${device.cookerId} name=${device.name}")
+            AppLogger.i(TAG, "Connected (${socketMode}) — cookerId=${device.cookerId} name=${device.name}")
         } else if (_connectionState.value != ConnectionState.CONNECTED) {
             // Only meaningful during the handshake. An empty list mid-session is a transient
             // server push and shouldn't tear down a working connection.
@@ -599,19 +821,13 @@ class AnovaCloudTransport @Inject constructor(
         val nodes = stateData.nodes
         val modeState = stateData.state
 
-        val unitStr = modeState?.temperatureUnit?.trim()
-        val unit = if (unitStr.equals("F", ignoreCase = true)) TempUnit.FAHRENHEIT else TempUnit.CELSIUS
-
+        // Always work in Celsius: pushes carry both units, commands are sent in C, and the
+        // UI converts to the user's preference. The unit shown on the cooker is irrelevant.
         val tempSensor = nodes?.waterTemperatureSensor
-        val currentTemp = if (unit == TempUnit.FAHRENHEIT)
-            tempSensor?.current?.fahrenheit
-        else
-            tempSensor?.current?.celsius
-
-        val targetTemp = if (unit == TempUnit.FAHRENHEIT)
-            tempSensor?.setpoint?.fahrenheit
-        else
-            tempSensor?.setpoint?.celsius
+        fun ApcTempValue?.toC(): Float? = this?.celsius ?: this?.fahrenheit?.let { (it - 32f) * 5f / 9f }
+        val unit = TempUnit.CELSIUS
+        val currentTemp = tempSensor?.current.toC()
+        val targetTemp = tempSensor?.setpoint.toC()
 
         val status = when (modeState?.mode?.lowercase()) {
             "cook" -> AnovaStatus.RUNNING
@@ -637,39 +853,186 @@ class AnovaCloudTransport @Inject constructor(
             status       = status,
             deviceOnline = stateData.systemInfo?.online
         )
-        cachedRawState = raw
-        _rawStateFlow.tryEmit(raw)
-        AppLogger.d(TAG, "State: ${currentTemp}° → ${targetTemp}° status=${modeState?.mode} timer=${raw.timerMinutes}m online=${raw.deviceOnline}")
+        realState = raw
+        val shown = holdSteadyDuringRestart(raw)
+        cachedRawState = shown
+        stateSeq++
+        _rawStateFlow.tryEmit(shown)
+        AppLogger.d(TAG, "State: ${currentTemp}° → ${targetTemp}° status=${modeState?.mode} unit=${modeState?.temperatureUnit} timer=${raw.timerMinutes}m online=${raw.deviceOnline}" +
+            if (shown !== raw) " (shown as running: restart in progress)" else "")
     }
 
+    /**
+     * Send a command on the live socket. If the access token isn't allowed to use it
+     * ("unauthorized"), retry it through the account login (the unofficial fallback).
+     */
     private suspend fun sendCommand(command: String, payload: Map<String, Any?>): Boolean {
-        val ws = webSocket ?: return false
+        val r = sendOnSocket(command, payload)
+        if (r.ok) return true
+        if (r.error.equals("unauthorized", ignoreCase = true) && socketMode == CloudAuthMode.TOKEN) {
+            AppLogger.i(TAG, "$command isn't allowed for access tokens — trying the account login")
+            return sendViaAccount(command, payload,
+                "The official Anova API doesn't allow this command, and no Anova account is signed in as a fallback.")
+        }
+        return false
+    }
+
+    private suspend fun sendOnSocket(command: String, payload: Map<String, Any?>): CmdResult {
+        val ws = webSocket ?: return CmdResult(false, "not connected")
         val requestId = UUID.randomUUID().toString()
         val cmd = WsCommand(command = command, requestId = requestId, payload = payload)
         val json = gson.toJson(cmd)
-        AppLogger.d(TAG, "Sending: ${json.take(120)}")
+        AppLogger.d(TAG, "Sending: ${json.take(160)}")
 
-        val deferred = CompletableDeferred<Boolean>()
+        val deferred = CompletableDeferred<CmdResult>()
         pendingCommands[requestId] = deferred
 
         if (!ws.send(json)) {
             pendingCommands.remove(requestId)
             AppLogger.w(TAG, "ws.send() failed (WebSocket buffer full or closed)")
-            return false
+            return CmdResult(false, "send failed")
         }
 
         // Wait up to 5 s for the server to acknowledge with a RESPONSE message.
-        val ok = withTimeoutOrNull(5_000) { deferred.await() }
+        val result = withTimeoutOrNull(5_000) { deferred.await() }
         pendingCommands.remove(requestId)
-        if (ok == null) AppLogger.w(TAG, "Timeout waiting for RESPONSE to $command ($requestId)")
-        return ok == true
+        if (result == null) AppLogger.w(TAG, "Timeout waiting for RESPONSE to $command ($requestId)")
+        return result ?: CmdResult(false, "no response")
     }
 
     private fun handleResponse(text: String) {
         val response = gson.fromJson(text, WsResponse::class.java)
         val requestId = response.requestId ?: return
         val ok = response.payload?.status?.equals("ok", ignoreCase = true) == true
-        AppLogger.d(TAG, "RESPONSE [$requestId] status=${response.payload?.status}")
-        pendingCommands[requestId]?.complete(ok)
+        AppLogger.d(TAG, "RESPONSE [$requestId] status=${response.payload?.status} error=${response.payload?.error}")
+        pendingCommands[requestId]?.complete(CmdResult(ok, response.payload?.error))
+    }
+
+    /**
+     * Send one command over a short-lived second connection authenticated with the account
+     * login. Used when the access token isn't allowed to do something. The resulting state
+     * change still arrives on the main connection. [unavailableMessage] is reported when no
+     * account is signed in.
+     */
+    private suspend fun sendViaAccount(command: String, payload: Map<String, Any?>, unavailableMessage: String): Boolean {
+        if (auth.authState.value.status != AuthStatus.SIGNED_IN) {
+            lastCommandError = unavailableMessage
+            return false
+        }
+        val idToken = (auth.obtainIdToken() as? TokenResult.Ok)?.idToken ?: run {
+            lastCommandError = "The Anova account login (fallback) isn't available right now."
+            return false
+        }
+        val requestId = UUID.randomUUID().toString()
+        val json = gson.toJson(WsCommand(command = command, requestId = requestId, payload = payload))
+        val done = CompletableDeferred<Boolean>()
+        val listener = object : WebSocketListener() {
+            @Volatile var sent = false
+            override fun onMessage(ws: WebSocket, text: String) {
+                val cmd = try { gson.fromJson(text, WsCommandOnly::class.java).command } catch (e: Exception) { null }
+                when (cmd) {
+                    "EVENT_APC_WIFI_LIST" -> if (!sent) { sent = true; ws.send(json) }
+                    "RESPONSE" -> {
+                        val r = try { gson.fromJson(text, WsResponse::class.java) } catch (e: Exception) { null }
+                        if (r?.requestId == requestId) {
+                            AppLogger.d(TAG, "Fallback RESPONSE to $command: ${r.payload?.status} ${r.payload?.error ?: ""}")
+                            done.complete(r.payload?.status.equals("ok", ignoreCase = true))
+                        }
+                    }
+                }
+            }
+            override fun onClosing(ws: WebSocket, code: Int, reason: String) { done.complete(false) }
+            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) { done.complete(false) }
+        }
+        AppLogger.i(TAG, "Sending $command via account login (fallback connection)")
+        val ws = client.newWebSocket(buildRequest(idToken, CloudAuthMode.ACCOUNT), listener)
+        return try {
+            val ok = withTimeoutOrNull(20_000L) { done.await() } == true
+            if (!ok) lastCommandError = "The cooker didn't accept the change through the account login either."
+            ok
+        } finally {
+            ws.close(1000, "done")
+        }
+    }
+
+    // ── Restart guard (official API: changes are made by re-sending START) ──────
+
+    private fun holdSteadyDuringRestart(raw: AnovaRawState): AnovaRawState {
+        if (System.currentTimeMillis() >= restartGuardUntil) return raw
+        val prev = cachedRawState ?: return raw
+        if (prev.status != RUNNING) return raw
+        var shown = raw
+        if (raw.status != RUNNING) shown = shown.copy(status = RUNNING)
+        if (raw.timerMinutes == null && prev.timerMinutes != null) shown = shown.copy(timerMinutes = prev.timerMinutes)
+        return shown
+    }
+
+    private fun beginRestartGuard() { restartGuardUntil = System.currentTimeMillis() + RESTART_GUARD_MS }
+
+    /** End the guard; if what we've been showing differs from reality, publish reality now. */
+    private fun endRestartGuard() {
+        restartGuardUntil = 0L
+        val real = realState ?: return
+        val shown = cachedRawState
+        if (shown != null && (shown.status != real.status || shown.timerMinutes != real.timerMinutes)) {
+            cachedRawState = real
+            _rawStateFlow.tryEmit(real)
+        }
+    }
+
+    /** Wait for a fresh state push (as reported by the server) that satisfies [cond]. */
+    private suspend fun awaitReal(timeoutMs: Long, cond: (AnovaRawState) -> Boolean): Boolean {
+        val startSeq = stateSeq
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val r = realState
+            if (stateSeq != startSeq && r != null && cond(r)) return true
+            delay(250)
+        }
+        return false
+    }
+
+    /** Seconds left on the cook timer; the full length if set but not started; null if none. */
+    private fun remainingTimerSeconds(): Int? {
+        val initial = lastTimerInitialSec?.takeIf { it > 0 } ?: return null
+        val startMs = lastTimerStartedAtMs ?: return initial
+        val left = initial - ((System.currentTimeMillis() - startMs) / 1000).toInt()
+        return left.coerceAtLeast(60)
+    }
+
+    /**
+     * Change a running cook by re-sending CMD_APC_START with the new [targetC] and [timerSec].
+     * Callers pass the remaining time whenever there is a timer: in testing, a START without
+     * one during a cook left the cooker idle. Downstream
+     * sees the cook as continuously running; if the cooker does end up idle, it is started
+     * again once with the same settings.
+     */
+    private suspend fun restartRunningCook(targetC: Float, timerSec: Int?): Boolean {
+        val target = clampTarget(targetC)
+        fun applied(r: AnovaRawState) = r.status == RUNNING &&
+            r.targetTemp != null && kotlin.math.abs(r.targetTemp - target) < 0.15 &&
+            (timerSec == null || timerMatches(timerSec))
+        val payload = mutableMapOf<String, Any?>("cookerId" to cookerId, "type" to deviceType,
+            "targetTemperature" to target, "unit" to "C")
+        if (timerSec != null) payload["timer"] = timerSec
+        AppLogger.i(TAG, "Changing the running cook via CMD_APC_START: ${target}°C, timer=${timerSec ?: "none"}")
+
+        beginRestartGuard()
+        try {
+            if (!sendCommand("CMD_APC_START", payload)) return false
+            if (awaitReal(RESTART_CONFIRM_MS, ::applied)) return true
+            if (realState?.status == STOPPED) {
+                lastCommandError = null
+                AppLogger.w(TAG, "Cooker went idle after re-sending START — starting it again")
+                beginRestartGuard()
+                if (sendCommand("CMD_APC_START", payload) && awaitReal(RESTART_CONFIRM_MS, ::applied)) return true
+                lastCommandError = "The cooker stopped while applying the change. Start the cook again."
+                return false
+            }
+            lastCommandError = "The cooker didn't confirm the change. Check it on the device."
+            return false
+        } finally {
+            endRestartGuard()
+        }
     }
 }

@@ -23,6 +23,48 @@ AnovaRepository
 
 ---
 
+## Official API first, account login as fallback (since v0.0.43)
+
+The app now authenticates in this order:
+
+1. **Personal Access Token** (official developer API, <https://developer.anovaculinary.com>).
+   Created in the **Anova Oven** app → More → Developer → Personal Access Tokens, pasted in
+   the app's Connection settings, stored encrypted (`AnovaAccessToken`). Sent only as the
+   `token` query parameter — the same WebSocket server and messages as below. Never logged.
+2. **Account login** (unofficial Firebase session, the rest of this document) — used when no
+   token is saved, when the server rejects the token, and for the few changes a token can't make.
+
+A token that is rejected at the handshake (close 1005 / HTTP 401/403) is dropped for the
+session if the account login is available (or after a second rejection); the user gets an
+"access token rejected" notification. An explicit Connect retries it.
+
+### What a token may do (tested against a live cook, 2026-12-17, `scripts/anova_pat_probe.py`)
+
+| Command | With an access token |
+|---|---|
+| Connect, `EVENT_APC_WIFI_LIST`, `EVENT_APC_STATE` | works |
+| `CMD_APC_START`, `CMD_APC_STOP` | works (documented) |
+| `CMD_APC_SET_TARGET_TEMP`, `CMD_APC_SET_TIMER` | `{"status":"error","error":"unauthorized"}` |
+| `CMD_APC_START` **during** a cook, with new target and/or timer | updates the running cook, stays in `cook` |
+| `CMD_APC_START` during a cook **without** `timer` (sent 1 s after another START) | cooker ended **idle** |
+
+So with a token, temperature and timer changes are made by re-sending `CMD_APC_START` with the
+new values **and the remaining time** (`AnovaCloudTransport.restartRunningCook`):
+
+- A **restart guard** (25 s) holds the reported state steady — a push showing `idle` or a
+  missing timer is shown as still running — so no "cook stopped / started / finished"
+  notification fires and the cook notification doesn't flip.
+- The change is verified against the next pushes. If the cooker did go idle, START is sent once
+  more with the same values; only if that fails is the real (stopped) state published and an
+  error shown.
+- A cook **without a timer**: the direct `SET_TARGET_TEMP` is sent through a short-lived
+  second connection using the account login, if signed in; otherwise START is re-sent without
+  a timer under the same guard and recovery.
+- While **idle**, changing temperature/timer needs the account login (a token can only set
+  them by starting a cook). Any other `unauthorized` reply is retried through the account login.
+
+---
+
 ## Auth Token Types
 
 There are **two distinct tokens** — confusing them is the single most common failure cause.

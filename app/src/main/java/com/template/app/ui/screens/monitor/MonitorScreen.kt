@@ -84,7 +84,11 @@ import com.template.app.anova.AnovaStatus
 import com.template.app.anova.ConnectionMode
 import com.template.app.anova.ConnectionState
 import com.template.app.anova.ThresholdSettings
+import com.template.app.anova.TempUnit
+import com.template.app.anova.Temperatures
+import com.template.app.anova.cloud.AccessTokenStatus
 import com.template.app.anova.cloud.AuthStatus
+import com.template.app.anova.cloud.CloudAuthMode
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.Canvas
 import com.template.app.presets.PresetsSheet
@@ -135,6 +139,8 @@ fun MonitorScreen(
     val cookCommandPending   by vm.cookCommandPending.collectAsState()
     val activeAlerts         by vm.activeAlerts.collectAsState()
     val authState            by vm.authState.collectAsState()
+    val accessTokenStatus    by vm.accessTokenStatus.collectAsState()
+    val cloudAuthMode        by vm.cloudAuthMode.collectAsState()
 
     val coroutineScope = rememberCoroutineScope()
 
@@ -192,7 +198,9 @@ fun MonitorScreen(
     val usesCloud = mode == ConnectionMode.CLOUD || mode == ConnectionMode.AUTO
     // Show the sign-in prompt when the cloud is needed and there is no usable session
     // (email/password users are re-signed-in automatically, so they don't need it).
-    val needsSignIn = usesCloud && !isConnected && cloudEmail.isBlank() &&
+    // A saved access token (official API) needs no sign-in at all.
+    val hasUsableToken = accessTokenStatus == AccessTokenStatus.SAVED || accessTokenStatus == AccessTokenStatus.WORKING
+    val needsSignIn = usesCloud && !isConnected && cloudEmail.isBlank() && !hasUsableToken &&
         authState.status != AuthStatus.SIGNED_IN
     val timerFinishEpochMs = state.timerMinutes?.let { System.currentTimeMillis() + it * 60_000L }
 
@@ -370,14 +378,25 @@ fun MonitorScreen(
             }
 
             if (usesCloud && !needsSignIn) {
+                val viaToken = cloudAuthMode == CloudAuthMode.TOKEN ||
+                    (cloudAuthMode == null && hasUsableToken)
+                val tokenRejected = accessTokenStatus == AccessTokenStatus.REJECTED
                 Text(
-                    when (authState.status) {
-                        AuthStatus.SIGNED_IN  -> "Signed in as: ${authState.email ?: "Anova account"}"
-                        AuthStatus.EXPIRED    -> "Sign-in expired"
-                        AuthStatus.SIGNED_OUT -> if (cloudEmail.isNotBlank()) "Account: $cloudEmail" else "Not signed in"
+                    when {
+                        viaToken -> "Official Anova API (access token)"
+                        else -> {
+                            val account = when (authState.status) {
+                                AuthStatus.SIGNED_IN  -> "Signed in as: ${authState.email ?: "Anova account"}"
+                                AuthStatus.EXPIRED    -> "Sign-in expired"
+                                AuthStatus.SIGNED_OUT -> if (cloudEmail.isNotBlank()) "Account: $cloudEmail" else "Not signed in"
+                            }
+                            if (tokenRejected) "Access token rejected · $account (fallback)"
+                            else if (cloudAuthMode == CloudAuthMode.ACCOUNT && accessTokenStatus != AccessTokenStatus.NOT_SET) "$account (fallback)"
+                            else account
+                        }
                     },
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (authState.status == AuthStatus.SIGNED_IN || cloudEmail.isNotBlank()) DC_TextMuted
+                    color = if (!tokenRejected && (viaToken || authState.status == AuthStatus.SIGNED_IN || cloudEmail.isNotBlank())) DC_TextMuted
                             else MaterialTheme.colorScheme.error.copy(alpha = 0.7f),
                     textAlign = TextAlign.Center
                 )
@@ -412,7 +431,12 @@ fun MonitorScreen(
         val autoPct by vm.thresholdAutoPct.collectAsState()
         ThresholdDialog(
             current = thresholds, unitSymbol = state.unit.symbol,
-            currentTargetTemp = state.targetTemp,
+            // Auto min is defined in Celsius (as TemperatureAlarms computes it), then shown in
+            // the display unit — 10 % of a °F value is a different temperature.
+            autoMin = state.targetTemp?.let { t ->
+                val c = Temperatures.toCelsius(t, state.unit) * (1f - autoPct)
+                Temperatures.convert(c, TempUnit.CELSIUS, state.unit)
+            },
             autoPct = autoPct,
             onConfirm = { vm.updateThresholds(it) }, onDismiss = { showThresholdDialog = false }
         )
@@ -435,6 +459,9 @@ fun MonitorScreen(
             onGoogleSignInClick = ::launchGoogleSignIn,
             authStatus = authState.status,
             signedInEmail = authState.email,
+            accessTokenStatus = accessTokenStatus,
+            onSaveAccessToken = { vm.saveAccessToken(it) },
+            onRemoveAccessToken = { vm.removeAccessToken() },
             onSignOut = { vm.signOut() },
             onSeedRefreshToken = { token, email ->
                 coroutineScope.launch {
@@ -454,9 +481,9 @@ fun MonitorScreen(
     if (showSetDialog) {
         SetCookDialog(
             currentTarget = state.targetTemp,
-            unitSymbol = state.unit.symbol,
+            useCelsius = useCelsius,
             currentMinutes = state.timerMinutes,
-            onConfirmTemp = { vm.updateTemp(it) },
+            onConfirmTempC = { vm.updateTempC(it) },
             onConfirmTimer = { h, m -> vm.updateTimer(h, m) },
             onDismiss = { showSetDialog = false }
         )
@@ -464,8 +491,8 @@ fun MonitorScreen(
 
     if (showTempEditDialog) {
         TempEditDialog(
-            currentTarget = state.targetTemp, unitSymbol = state.unit.symbol,
-            onConfirm = { vm.updateTemp(it) }, onDismiss = { showTempEditDialog = false }
+            currentTarget = state.targetTemp, useCelsius = useCelsius,
+            onConfirmC = { vm.updateTempC(it) }, onDismiss = { showTempEditDialog = false }
         )
     }
 
@@ -1020,7 +1047,7 @@ private fun SignInBanner(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
-            if (expired) "Your Anova sign-in has expired" else "Sign in to your Anova account",
+            if (expired) "Your Anova sign-in has expired" else "Connect to your Anova",
             style = MaterialTheme.typography.titleSmall,
             color = DC_TextPrimary,
             fontWeight = FontWeight.SemiBold,
@@ -1028,21 +1055,22 @@ private fun SignInBanner(
         )
         Text(
             if (expired)
-                "Anova ended the saved session${email?.let { " for $it" } ?: ""}. Sign in again to reconnect — your settings and history are kept."
+                "Anova ended the saved session${email?.let { " for $it" } ?: ""}. Paste an access token from the Anova Oven app (official API), or sign in again — your settings and history are kept."
             else
-                "The cooker is reached through Anova's cloud, so the app needs your account.",
+                "Paste a Personal Access Token from the Anova Oven app (More → Developer) — the official API, recommended. Or sign in with your Anova account.",
             style = MaterialTheme.typography.bodySmall,
             color = DC_TextDim,
             textAlign = TextAlign.Center
         )
         Button(
-            onClick = onSignIn,
+            onClick = onOtherOptions,
             modifier = Modifier.fillMaxWidth().height(48.dp),
             shape = RoundedCornerShape(12.dp),
             colors = ButtonDefaults.buttonColors(containerColor = DC_Orange, contentColor = Color.White)
-        ) { Text(if (expired) "Sign in again with Google" else "Sign in with Google", fontWeight = FontWeight.SemiBold) }
-        TextButton(onClick = onOtherOptions) {
-            Text("Other sign-in options", style = MaterialTheme.typography.labelMedium, color = DC_TextDim)
+        ) { Text("Use access token", fontWeight = FontWeight.SemiBold) }
+        TextButton(onClick = onSignIn) {
+            Text(if (expired) "Sign in again with Google" else "Sign in with Google",
+                style = MaterialTheme.typography.labelMedium, color = DC_TextDim)
         }
     }
 }
@@ -1052,15 +1080,18 @@ private fun SignInBanner(
 @Composable
 private fun SetCookDialog(
     currentTarget: Float?,
-    unitSymbol: String,
+    useCelsius: Boolean,
     currentMinutes: Int?,
-    onConfirmTemp: (Float) -> Unit,
+    onConfirmTempC: (Float) -> Unit,
     onConfirmTimer: (hours: Int, minutes: Int) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val sym = if (useCelsius) "°C" else "°F"
     var tempText by remember { mutableStateOf(currentTarget?.let { "%.1f".format(it) } ?: "") }
+    var tempError by remember { mutableStateOf<String?>(null) }
     var hours    by remember { mutableStateOf(currentMinutes?.div(60)?.toString() ?: "0") }
     var minutes  by remember { mutableStateOf(currentMinutes?.rem(60)?.toString() ?: "0") }
+    var timerError by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1070,19 +1101,25 @@ private fun SetCookDialog(
                 // Temperature section
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Temperature", style = MaterialTheme.typography.labelMedium, color = DC_TextDim)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = tempText,
-                            onValueChange = { tempText = it },
-                            label = { Text("Target (°$unitSymbol)") },
+                            onValueChange = { tempText = it; tempError = null },
+                            label = { Text("Target ($sym)") },
                             singleLine = true,
+                            isError = tempError != null,
+                            supportingText = tempError?.let { { Text(it) } },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.weight(1f)
                         )
                         Button(
                             onClick = {
-                                tempText.toFloatOrNull()?.let { onConfirmTemp(it); onDismiss() }
+                                when (val r = Temperatures.parseTarget(tempText, useCelsius)) {
+                                    is Temperatures.Parsed.Ok -> { onConfirmTempC(r.celsius); onDismiss() }
+                                    is Temperatures.Parsed.Error -> tempError = r.message
+                                }
                             },
+                            modifier = Modifier.padding(top = 8.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = DC_Orange),
                             shape = RoundedCornerShape(12.dp)
                         ) { Text("Set") }
@@ -1093,29 +1130,32 @@ private fun SetCookDialog(
 
                 // Timer section
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Timer", style = MaterialTheme.typography.labelMedium, color = DC_TextDim)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Time remaining", style = MaterialTheme.typography.labelMedium, color = DC_TextDim)
+                    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
-                            value = hours, onValueChange = { hours = it },
-                            label = { Text("h") }, singleLine = true,
+                            value = hours, onValueChange = { hours = it; timerError = null },
+                            label = { Text("h") }, singleLine = true, isError = timerError != null,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.weight(1f)
                         )
                         OutlinedTextField(
-                            value = minutes, onValueChange = { minutes = it },
-                            label = { Text("min") }, singleLine = true,
+                            value = minutes, onValueChange = { minutes = it; timerError = null },
+                            label = { Text("min") }, singleLine = true, isError = timerError != null,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.weight(1f)
                         )
                         Button(
                             onClick = {
-                                onConfirmTimer(hours.toIntOrNull() ?: 0, minutes.toIntOrNull() ?: 0)
-                                onDismiss()
+                                val err = validateTimer(hours, minutes)
+                                if (err != null) timerError = err
+                                else { onConfirmTimer(hours.trim().ifEmpty { "0" }.toInt(), minutes.trim().ifEmpty { "0" }.toInt()); onDismiss() }
                             },
+                            modifier = Modifier.padding(top = 8.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = DC_Orange),
                             shape = RoundedCornerShape(12.dp)
                         ) { Text("Set") }
                     }
+                    timerError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 }
             }
         },
@@ -1124,25 +1164,48 @@ private fun SetCookDialog(
     )
 }
 
+/** Returns an error message, or null if [h]/[m] form a valid, non-zero duration. */
+private fun validateTimer(h: String, m: String): String? {
+    val hours = h.trim().ifEmpty { "0" }.toIntOrNull()
+    val mins = m.trim().ifEmpty { "0" }.toIntOrNull()
+    return when {
+        hours == null || mins == null -> "Enter whole numbers"
+        hours < 0 || mins < 0 -> "Time can't be negative"
+        mins > 59 -> "Minutes must be 0–59"
+        hours > 99 -> "Maximum is 99 hours"
+        hours == 0 && mins == 0 -> "Enter a time greater than zero"
+        else -> null
+    }
+}
+
 // ── Temperature edit dialog ───────────────────────────────────────────────────
 
 @Composable
-private fun TempEditDialog(currentTarget: Float?, unitSymbol: String, onConfirm: (Float) -> Unit, onDismiss: () -> Unit) {
+private fun TempEditDialog(currentTarget: Float?, useCelsius: Boolean, onConfirmC: (Float) -> Unit, onDismiss: () -> Unit) {
+    val sym = if (useCelsius) "°C" else "°F"
     var text by remember { mutableStateOf(currentTarget?.let { "%.1f".format(it) } ?: "") }
+    var error by remember { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Set Target Temperature") },
         text = {
             OutlinedTextField(
-                value = text, onValueChange = { text = it },
-                label = { Text("Temperature ($unitSymbol)") },
+                value = text, onValueChange = { text = it; error = null },
+                label = { Text("Temperature ($sym)") },
                 singleLine = true,
+                isError = error != null,
+                supportingText = error?.let { { Text(it) } },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 modifier = Modifier.fillMaxWidth()
             )
         },
         confirmButton = {
-            TextButton(onClick = { text.toFloatOrNull()?.let { onConfirm(it); onDismiss() } }) { Text("Set") }
+            TextButton(onClick = {
+                when (val r = Temperatures.parseTarget(text, useCelsius)) {
+                    is Temperatures.Parsed.Ok -> { onConfirmC(r.celsius); onDismiss() }
+                    is Temperatures.Parsed.Error -> error = r.message
+                }
+            }) { Text("Set") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
@@ -1154,30 +1217,34 @@ private fun TempEditDialog(currentTarget: Float?, unitSymbol: String, onConfirm:
 private fun TimerEditDialog(currentMinutes: Int?, onConfirm: (hours: Int, minutes: Int) -> Unit, onDismiss: () -> Unit) {
     var hours   by remember { mutableStateOf(currentMinutes?.div(60)?.toString() ?: "0") }
     var minutes by remember { mutableStateOf(currentMinutes?.rem(60)?.toString() ?: "0") }
+    var error by remember { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Set Timer") },
+        title = { Text("Set Time Remaining") },
         text = {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
-                    value = hours, onValueChange = { hours = it },
-                    label = { Text("Hours") }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = minutes, onValueChange = { minutes = it },
-                    label = { Text("Minutes") }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.weight(1f)
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = hours, onValueChange = { hours = it; error = null },
+                        label = { Text("Hours") }, singleLine = true, isError = error != null,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = minutes, onValueChange = { minutes = it; error = null },
+                        label = { Text("Minutes") }, singleLine = true, isError = error != null,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             }
         },
         confirmButton = {
             TextButton(onClick = {
-                val h = hours.toIntOrNull() ?: 0
-                val m = minutes.toIntOrNull() ?: 0
-                onConfirm(h, m); onDismiss()
+                val err = validateTimer(hours, minutes)
+                if (err != null) error = err
+                else { onConfirm(hours.trim().ifEmpty { "0" }.toInt(), minutes.trim().ifEmpty { "0" }.toInt()); onDismiss() }
             }) { Text("Set") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }

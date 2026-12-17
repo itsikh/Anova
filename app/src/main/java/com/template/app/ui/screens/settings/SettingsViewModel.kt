@@ -65,6 +65,7 @@ class SettingsViewModel @Inject constructor(
     private val anovaSettings: AnovaSettings,
     private val alertManager: com.template.app.notifications.AnovaAlertManager,
     private val firebaseAuth: AnovaFirebaseAuth,
+    private val anovaAccessToken: com.template.app.anova.cloud.AnovaAccessToken,
     @ApplicationContext private val context: Context
 ) : ViewModel() {
 
@@ -309,6 +310,7 @@ class SettingsViewModel @Inject constructor(
 
     /** Live Anova cloud sign-in state. */
     val anovaAuthState: StateFlow<com.template.app.anova.cloud.AuthState> = firebaseAuth.authState
+    val anovaAccessTokenStatus: StateFlow<com.template.app.anova.cloud.AccessTokenStatus> = anovaAccessToken.status
 
     fun setTempUnitCelsius(v: Boolean) = viewModelScope.launch { anovaSettings.setTempUnitCelsius(v) }
     fun setAppTheme(t: String)         = viewModelScope.launch { anovaSettings.setAppTheme(t) }

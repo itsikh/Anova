@@ -31,6 +31,8 @@ import com.template.app.MainActivity
 import com.template.app.anova.AnovaDeviceState
 import com.template.app.anova.AnovaStatus
 import com.template.app.anova.ConnectionState
+import com.template.app.anova.TempUnit
+import com.template.app.anova.Temperatures
 import dagger.hilt.android.EntryPointAccessors
 
 private val ColorOrange = Color(0xFFFF8B01)
@@ -47,7 +49,14 @@ class AnovaWidget : GlanceAppWidget() {
             .fromApplication(context.applicationContext, AnovaWidgetEntryPoint::class.java)
             .anovaRepository()
 
-        val state = repo.deviceState.value
+        // Show temperatures in the user's preferred unit, whatever unit the transport reports.
+        val raw = repo.deviceState.value
+        val to = if (repo.preferCelsius) TempUnit.CELSIUS else TempUnit.FAHRENHEIT
+        val state = raw.copy(
+            currentTemp = raw.currentTemp?.let { Temperatures.convert(it, raw.unit, to) },
+            targetTemp = raw.targetTemp?.let { Temperatures.convert(it, raw.unit, to) },
+            unit = to
+        )
 
         provideContent {
             GlanceTheme {

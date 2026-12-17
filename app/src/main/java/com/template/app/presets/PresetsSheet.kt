@@ -248,6 +248,7 @@ private fun PresetEditDialog(
     var hours   by remember { mutableStateOf(((initial?.timerMinutes ?: 0) / 60).toString()) }
     var minutes by remember { mutableStateOf(((initial?.timerMinutes ?: 0) % 60).toString()) }
     var notes   by remember { mutableStateOf(initial?.notes ?: "") }
+    var formError by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -288,14 +289,19 @@ private fun PresetEditDialog(
                     singleLine = false,
                     modifier = Modifier.fillMaxWidth()
                 )
+                formError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             }
         },
         confirmButton = {
             TextButton(onClick = {
-                val displayTemp = temp.toFloatOrNull() ?: return@TextButton
-                val tempC = if (useCelsius) displayTemp else (displayTemp - 32f) * 5f / 9f
-                val h = hours.toIntOrNull() ?: 0
-                val m = minutes.toIntOrNull() ?: 0
+                if (name.isBlank()) { formError = "Give the preset a name"; return@TextButton }
+                val tempC = when (val r = com.template.app.anova.Temperatures.parseTarget(temp, useCelsius)) {
+                    is com.template.app.anova.Temperatures.Parsed.Ok -> r.celsius
+                    is com.template.app.anova.Temperatures.Parsed.Error -> { formError = "Temperature: ${r.message}"; return@TextButton }
+                }
+                val h = hours.trim().ifEmpty { "0" }.toIntOrNull()
+                val m = minutes.trim().ifEmpty { "0" }.toIntOrNull()
+                if (h == null || m == null || h < 0 || m !in 0..59) { formError = "Timer: whole hours and 0–59 minutes"; return@TextButton }
                 onSave(
                     (initial ?: Preset(name = "", targetTemp = 0f, timerMinutes = 0)).copy(
                         name         = name.trim().ifBlank { return@TextButton },

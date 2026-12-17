@@ -35,5 +35,5 @@ object ReconnectPolicy {
      * ID token is worthwhile for these.
      */
     fun looksLikeAuthRejection(code: Int): Boolean =
-        code == 401 || code == 403 || code == 1008 || code in 4000..4999
+        code == 401 || code == 403 || code == 1005 || code == 1008 || code in 4000..4999
 }

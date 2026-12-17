@@ -174,9 +174,21 @@ fun SettingsScreen(
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
 
-                        // Account info. The WebSocket authenticates with the Firebase session
-                        // (refresh token), so its state — not the Anova JWT expiry — is what
-                        // decides whether the app can connect.
+                        // Official API access token (used first), then the account login (fallback).
+                        val tokenStatus by viewModel.anovaAccessTokenStatus.collectAsState()
+                        Text(
+                            when (tokenStatus) {
+                                com.template.app.anova.cloud.AccessTokenStatus.NOT_SET  -> "Official API token: not set (Connection settings on the main screen)"
+                                com.template.app.anova.cloud.AccessTokenStatus.SAVED    -> "Official API token: saved"
+                                com.template.app.anova.cloud.AccessTokenStatus.WORKING  -> "Official API token: connected"
+                                com.template.app.anova.cloud.AccessTokenStatus.REJECTED -> "Official API token: rejected — create a new one in the Anova Oven app"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (tokenStatus == com.template.app.anova.cloud.AccessTokenStatus.REJECTED)
+                                MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                        )
+                        // Account login (fallback): its Firebase session state decides whether
+                        // the fallback can connect.
                         val auth by viewModel.anovaAuthState.collectAsState()
                         when (auth.status) {
                             com.template.app.anova.cloud.AuthStatus.SIGNED_IN -> Text(

@@ -4,6 +4,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.template.app.anova.AnovaSettings
+import com.template.app.logging.AppLogger
+import com.template.app.schedule.AnovaScheduler
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -11,21 +13,30 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
+/**
+ * After a reboot (or an app update): re-arm schedule alarms — Android drops all alarms on
+ * reboot — and reconnect if the user was connected before.
+ */
 @AndroidEntryPoint
 class BootReceiver : BroadcastReceiver() {
 
     @Inject lateinit var settings: AnovaSettings
+    @Inject lateinit var scheduler: AnovaScheduler
 
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED &&
+            intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
+                scheduler.rescheduleAll()
                 if (settings.autoReconnectOnBoot.first()) {
                     val serviceIntent = Intent(context, AnovaMonitorService::class.java)
                         .putExtra(AnovaMonitorService.EXTRA_AUTO_CONNECT, true)
                     context.startForegroundService(serviceIntent)
                 }
+            } catch (e: Exception) {
+                AppLogger.w("BootReceiver", "Startup work failed: ${e.message}")
             } finally {
                 pending.finish()
             }

@@ -20,17 +20,24 @@ interface ScheduleDao {
     @Update
     suspend fun update(entry: ScheduleEntry)
 
+    @Query("SELECT * FROM schedules WHERE id = :id")
+    suspend fun getById(id: Long): ScheduleEntry?
+
     @Query("SELECT * FROM schedules WHERE isPending = 1 ORDER BY scheduledAtMs ASC")
     fun getPendingSchedules(): Flow<List<ScheduleEntry>>
 
-    @Query("SELECT * FROM schedules ORDER BY scheduledAtMs DESC")
+    @Query("SELECT * FROM schedules WHERE isPending = 1 ORDER BY scheduledAtMs ASC")
+    suspend fun getPendingList(): List<ScheduleEntry>
+
+    /** Upcoming first (soonest at top), then history (most recent first). */
+    @Query("SELECT * FROM schedules ORDER BY isPending DESC, CASE WHEN isPending = 1 THEN scheduledAtMs ELSE -scheduledAtMs END ASC")
     fun getAllSchedules(): Flow<List<ScheduleEntry>>
 
     @Query("SELECT * FROM schedules WHERE isPending = 1 AND scheduledAtMs <= :nowMs ORDER BY scheduledAtMs ASC")
     suspend fun getDueSchedules(nowMs: Long): List<ScheduleEntry>
 
-    @Query("UPDATE schedules SET isPending = 0 WHERE id = :id")
-    suspend fun markFired(id: Long)
+    @Query("UPDATE schedules SET isPending = 0, status = :status, resultMessage = :message WHERE id = :id")
+    suspend fun markFinished(id: Long, status: String, message: String?)
 
     @Query("DELETE FROM schedules WHERE scheduledAtMs < :beforeMs AND isPending = 0")
     suspend fun purgeOld(beforeMs: Long)

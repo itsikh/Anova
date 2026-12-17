@@ -12,6 +12,7 @@ import com.template.app.anova.AnovaStatus
 import com.template.app.anova.ConnectionState
 import com.template.app.logging.AppLogger
 import com.template.app.notifications.AnovaAlertManager
+import com.template.app.schedule.AnovaScheduler
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,16 +20,18 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
- * Keeps the app process alive in the background while connected.
+ * Keeps the app process alive in the background while connected, and while scheduled
+ * commands run.
  *
  * Notification policy:
  * - RUNNING + connected → foreground with the live cook status notification
- * - Connected but not running → foreground with a minimal "monitoring" banner
- * - Disconnected → service stops itself
+ * - Otherwise → foreground with a minimal "monitoring" banner
+ * - Disconnected and no scheduled work running → service stops itself
  *
  * Staying foreground whenever connected (not just when cooking) prevents Android battery
  * optimization from killing the process mid-cook, especially on aggressive OEMs.
@@ -38,6 +41,7 @@ class AnovaMonitorService : Service() {
 
     companion object {
         const val EXTRA_AUTO_CONNECT = "extra_auto_connect"
+        const val ACTION_RUN_SCHEDULES = "com.template.app.ACTION_RUN_SCHEDULES"
         private const val TAG = "AnovaMonitorService"
         /** How long to wait for a connection attempt to get going before giving up. */
         private const val STARTUP_GRACE_MS = 30_000L
@@ -45,32 +49,36 @@ class AnovaMonitorService : Service() {
 
     @Inject lateinit var alertManager: AnovaAlertManager
     @Inject lateinit var repository: AnovaRepository
+    @Inject lateinit var scheduler: AnovaScheduler
 
     private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var stateJob: Job? = null
     private var isForeground = false
+    /** Which notification the foreground slot currently shows. */
+    private var shownId = 0
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // Android requires startForeground within 5 s of startForegroundService.
         val state = repository.deviceState.value
-        val started = if (state.status == AnovaStatus.RUNNING &&
-            state.connectionState == ConnectionState.CONNECTED) {
-            tryStartForeground(
-                AnovaAlertManager.NOTIFICATION_ID_COOK_STATUS,
-                alertManager.buildCookNotification(state.currentTemp, state.targetTemp, state.timerMinutes, state.unit.symbol)
-            )
+        val started = if (state.status == AnovaStatus.RUNNING && state.connectionState == ConnectionState.CONNECTED) {
+            show(AnovaAlertManager.NOTIFICATION_ID_COOK_STATUS, repository.buildCookNotification(state))
         } else {
-            // Connected but not cooking — show a minimal monitoring notification.
-            // We stay foreground to prevent battery optimization from killing us mid-cook.
-            tryStartForeground(AnovaAlertManager.NOTIFICATION_ID_SERVICE, alertManager.buildServiceNotification())
+            show(AnovaAlertManager.NOTIFICATION_ID_SERVICE, alertManager.buildServiceNotification())
         }
         if (!started) {
+            // Couldn't go foreground. Still try due schedules (best effort — the process
+            // may be killed sooner without a foreground service) rather than dropping them.
+            if (intent?.action == ACTION_RUN_SCHEDULES) scheduler.runDue()
             stopSelf()
             return START_NOT_STICKY
         }
 
         if (intent?.getBooleanExtra(EXTRA_AUTO_CONNECT, false) == true) {
             repository.connect()
+        }
+        if (intent?.action == ACTION_RUN_SCHEDULES) {
+            AppLogger.i(TAG, "Running due schedules")
+            scheduler.runDue()
         }
 
         observeState()
@@ -86,53 +94,49 @@ class AnovaMonitorService : Service() {
             var sawActive = false
             launch {
                 delay(STARTUP_GRACE_MS)
-                if (!sawActive && repository.deviceState.value.connectionState == ConnectionState.DISCONNECTED) {
+                if (!sawActive && !scheduler.busy.value &&
+                    repository.deviceState.value.connectionState == ConnectionState.DISCONNECTED) {
                     AppLogger.i(TAG, "No connection attempt within grace period — stopping")
                     stopSelf()
                 }
             }
-            repository.deviceState.collect { state ->
+            combine(repository.deviceState, scheduler.busy) { s, busy -> s to busy }.collect { (state, busy) ->
                 if (state.connectionState != ConnectionState.DISCONNECTED) sawActive = true
                 val cooking = state.status == AnovaStatus.RUNNING &&
-                              state.connectionState == ConnectionState.CONNECTED
+                    state.connectionState == ConnectionState.CONNECTED
 
                 when {
                     cooking -> {
                         // Show (or update) the live cook notification.
-                        val started = tryStartForeground(
-                            AnovaAlertManager.NOTIFICATION_ID_COOK_STATUS,
-                            alertManager.buildCookNotification(
-                                state.currentTemp, state.targetTemp,
-                                state.timerMinutes, state.unit.symbol
-                            )
-                        )
-                        if (!started) stopSelf()
+                        if (!show(AnovaAlertManager.NOTIFICATION_ID_COOK_STATUS, repository.buildCookNotification(state))) stopSelf()
                     }
-                    state.connectionState == ConnectionState.DISCONNECTED && sawActive -> {
-                        // Device went offline — nothing left to monitor.
+                    state.connectionState == ConnectionState.DISCONNECTED && sawActive && !busy -> {
+                        // Device went offline and no scheduled work is pending — nothing left to do.
                         stopSelf()
                     }
-                    !isForeground -> {
-                        // Connected but not cooking — stay foreground with minimal banner
-                        // to prevent the OS from killing us before a cook starts.
-                        if (!tryStartForeground(AnovaAlertManager.NOTIFICATION_ID_SERVICE, alertManager.buildServiceNotification())) {
-                            stopSelf()
-                        }
+                    shownId != AnovaAlertManager.NOTIFICATION_ID_SERVICE -> {
+                        // Cook ended (or not cooking yet): swap the cook notification for the
+                        // monitoring banner so it doesn't keep showing "running" with stale values.
+                        if (!show(AnovaAlertManager.NOTIFICATION_ID_SERVICE, alertManager.buildServiceNotification())) stopSelf()
                     }
                 }
             }
         }
     }
 
-    private fun tryStartForeground(id: Int, notification: Notification): Boolean {
+    /** Enter/update the foreground state with [notification]. Returns false if not allowed. */
+    private fun show(id: Int, notification: Notification): Boolean {
         return try {
             val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
             ServiceCompat.startForeground(this, id, notification, type)
+            // Switching IDs leaves the previous notification behind — remove it.
+            if (shownId != 0 && shownId != id) alertManager.cancel(shownId)
+            shownId = id
             isForeground = true
             true
         } catch (e: IllegalStateException) {
-            // ForegroundServiceStartNotAllowedException (e.g. dataSync time limit exhausted).
+            // ForegroundServiceStartNotAllowedException (e.g. time limit / background start).
             AppLogger.w(TAG, "Could not enter foreground: ${e.message}")
             false
         } catch (e: SecurityException) {

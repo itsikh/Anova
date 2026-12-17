@@ -9,8 +9,12 @@ import com.template.app.anova.AnovaSettings
 import com.template.app.anova.AnovaStatus
 import com.template.app.anova.ConnectionMode
 import com.template.app.anova.ThresholdSettings
+import com.template.app.anova.TemperatureAlarms
+import com.template.app.anova.Temperatures
 import com.template.app.anova.ConnectionState
+import com.template.app.anova.cloud.AccessTokenStatus
 import com.template.app.anova.cloud.AnovaFirebaseAuth
+import com.template.app.anova.cloud.CloudAuthMode
 import com.template.app.anova.cloud.AuthState
 import com.template.app.notifications.AnovaAlertManager
 import com.template.app.security.SecureKeyManager
@@ -28,8 +32,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
-enum class AlertType { MIN, MAX }
-data class ActiveAlert(val message: String, val type: AlertType)
+// Alarm types now live in the anova package (TemperatureAlarms runs app-wide).
+typealias AlertType = com.template.app.anova.AlertType
+typealias ActiveAlert = com.template.app.anova.ActiveAlert
 
 @HiltViewModel
 class AnovaViewModel @Inject constructor(
@@ -37,7 +42,8 @@ class AnovaViewModel @Inject constructor(
     private val settings: AnovaSettings,
     private val secureKeyManager: SecureKeyManager,
     private val alertManager: AnovaAlertManager,
-    private val firebaseAuth: AnovaFirebaseAuth
+    private val firebaseAuth: AnovaFirebaseAuth,
+    private val alarms: TemperatureAlarms
 ) : ViewModel() {
 
     val deviceState: StateFlow<AnovaDeviceState> = repository.deviceState
@@ -78,8 +84,15 @@ class AnovaViewModel @Inject constructor(
     val thresholdAutoPct: StateFlow<Float> = settings.thresholdAutoPct
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AnovaSettings.DEFAULT_THRESHOLD_AUTO_PCT)
 
-    private val _thresholds = MutableStateFlow(ThresholdSettings())
-    val thresholds: StateFlow<ThresholdSettings> = _thresholds.asStateFlow()
+    /** Thresholds in the user's display unit (stored in Celsius by [TemperatureAlarms]). */
+    val thresholds: StateFlow<ThresholdSettings> =
+        combine(alarms.thresholds, settings.tempUnitCelsius) { t, c -> t.toDisplay(c) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), alarms.thresholds.value)
+
+    private fun ThresholdSettings.toDisplay(celsius: Boolean) = if (celsius) this else copy(
+        minTemp = if (minTemp > 0f) Temperatures.cToF(minTemp) else 0f,
+        maxTemp = Temperatures.cToF(maxTemp)
+    )
 
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
@@ -100,98 +113,24 @@ class AnovaViewModel @Inject constructor(
     /** Human-readable reason for the most recent sign-in failure, if any. */
     val lastSignInError: String? get() = firebaseAuth.lastSignInError
 
-    // 0 = alert not active. >0 = System.currentTimeMillis() of last notification fire.
-    private var lastMinAlertMs = 0L
-    private var lastMaxAlertMs = 0L
-    // 0 = not snoozed. >0 = System.currentTimeMillis() at which snooze expires.
-    private var snoozeMinUntilMs = 0L
-    private var snoozeMaxUntilMs = 0L
-    // True once the device has reached its target temp during the current cook.
-    // Min alert only fires after this point — prevents false alerts while heating up.
-    private var hasReachedTarget = false
-    // 0 = not currently breaching. >0 = System.currentTimeMillis() when the breach began.
-    // A breach must persist for BREACH_DEBOUNCE_MS before it fires, so a single stray
-    // reading (sensor noise, a stir, a momentary dip) doesn't trigger the alarm.
-    private var minBreachSinceMs = 0L
-    private var maxBreachSinceMs = 0L
-
-    /** Alerts currently active (condition still met, not yet acknowledged by user). */
-    private val _activeAlerts = MutableStateFlow<List<ActiveAlert>>(emptyList())
-    val activeAlerts: StateFlow<List<ActiveAlert>> = _activeAlerts.asStateFlow()
+    /** Alarms currently active (condition still met, not yet acknowledged by user). */
+    val activeAlerts: StateFlow<List<ActiveAlert>> = alarms.activeAlerts
 
     init {
+        // Device confirmed a status change → the start/stop command was delivered.
         viewModelScope.launch {
-            // Load persisted thresholds from DataStore BEFORE observing device state, so the
-            // auto-recompute below never overwrites a saved manual override with defaults.
-            _thresholds.value = ThresholdSettings(
-                minTempEnabled = settings.thresholdMinEnabled.first(),
-                minTemp        = settings.thresholdMinTemp.first(),
-                isAutoMin      = settings.thresholdMinAuto.first(),
-                maxTempEnabled = settings.thresholdMaxEnabled.first(),
-                maxTemp        = settings.thresholdMaxTemp.first()
-            )
-
-            var lastTarget: Float? = null
             var lastStatus: AnovaStatus? = null
-            var seededTarget = false
-            displayDeviceState.collect { state ->
-                // Device confirmed a status change → command was delivered, clear pending flag
-                if (state.status != lastStatus && lastStatus != null) {
-                    _cookCommandPending.value = false
-                }
+            repository.deviceState.collect { state ->
+                if (lastStatus != null && state.status != lastStatus) _cookCommandPending.value = false
                 lastStatus = state.status
-
-                val target = state.targetTemp
-                if (target != null) {
-                    val pct = thresholdAutoPct.value
-                    if (!seededTarget) {
-                        // First target observation this session — NOT a user change.
-                        // Refresh the auto value for the current target; leave a manual
-                        // override untouched so it survives app restarts.
-                        seededTarget = true
-                        lastTarget = target
-                        if (_thresholds.value.isAutoMin) applyAutoThreshold(target, pct)
-                    } else if (target != lastTarget) {
-                        // Target actually changed → revert to auto and recompute (per product
-                        // decision: a manual override lasts only until the target changes).
-                        lastTarget = target
-                        applyAutoThreshold(target, pct, revertToAuto = true)
-                        hasReachedTarget = false
-                        lastMinAlertMs = 0L
-                        minBreachSinceMs = 0L
-                    }
-                }
-                checkThresholds(state)
             }
         }
-    }
-
-    /**
-     * Recompute the auto min threshold as [pct] below [target] and persist it.
-     * Preserves the user's enable/disable choice; when [revertToAuto] is true the
-     * threshold is switched back to auto-tracking mode (used on a target change).
-     */
-    private fun applyAutoThreshold(target: Float, pct: Float, revertToAuto: Boolean = false) {
-        val cur = _thresholds.value
-        val updated = cur.copy(
-            isAutoMin = if (revertToAuto) true else cur.isAutoMin,
-            minTemp   = target * (1f - pct)
-        )
-        if (updated != cur) {
-            _thresholds.value = updated
-            persistThresholds(updated)
-        }
-    }
-
-    private fun persistThresholds(t: ThresholdSettings) {
+        // Reconnect on launch if the user was connected last time (same flag as boot).
         viewModelScope.launch {
-            settings.saveThresholds(
-                minEnabled = t.minTempEnabled,
-                minTemp    = t.minTemp,
-                isAutoMin  = t.isAutoMin,
-                maxEnabled = t.maxTempEnabled,
-                maxTemp    = t.maxTemp
-            )
+            if (settings.autoReconnectOnBoot.first() &&
+                repository.deviceState.value.connectionState == ConnectionState.DISCONNECTED) {
+                repository.connect()
+            }
         }
     }
 
@@ -231,6 +170,30 @@ class AnovaViewModel @Inject constructor(
         }
     }
 
+    // ── Official API access token ────────────────────────────────────────────
+
+    val accessTokenStatus: StateFlow<AccessTokenStatus> = repository.accessToken.status
+    /** How the live cloud connection is authenticated (token = official API, account = fallback). */
+    val cloudAuthMode: StateFlow<CloudAuthMode?> = repository.cloudTransport.authMode
+
+    /** Save the token and reconnect so it takes over. Returns an error message if invalid. */
+    fun saveAccessToken(raw: String): String? {
+        val error = repository.accessToken.save(raw)
+        if (error == null) reconnectNow()
+        return error
+    }
+
+    fun removeAccessToken() {
+        repository.accessToken.clear()
+        if (repository.deviceState.value.connectionState != ConnectionState.DISCONNECTED) reconnectNow()
+    }
+
+    /** Drop the connection and connect again with the current credentials. */
+    private fun reconnectNow() {
+        repository.disconnect()
+        repository.connect()
+    }
+
     /** Sign out of the Anova account and drop the connection. */
     fun signOut() {
         repository.disconnect()
@@ -243,7 +206,7 @@ class AnovaViewModel @Inject constructor(
         viewModelScope.launch {
             _cookCommandPending.value = true
             val ok = repository.startCook()
-            if (!ok) { _cookCommandPending.value = false; _controlError.value = "Failed to start cook — check connection." }
+            if (!ok) { _cookCommandPending.value = false; _controlError.value = repository.lastCommandError ?: "Failed to start cook — check connection." }
         }
     }
 
@@ -251,22 +214,25 @@ class AnovaViewModel @Inject constructor(
         viewModelScope.launch {
             _cookCommandPending.value = true
             val ok = repository.stopCook()
-            if (!ok) { _cookCommandPending.value = false; _controlError.value = "Failed to stop cook — check connection." }
+            if (!ok) { _cookCommandPending.value = false; _controlError.value = repository.lastCommandError ?: "Failed to stop cook — check connection." }
         }
     }
 
-    fun updateTemp(targetTemp: Float) {
+    /** Set the target temperature, given in Celsius (dialogs validate and convert). */
+    fun updateTempC(targetC: Float) {
         viewModelScope.launch {
-            val ok = repository.updateCook(targetTemp = targetTemp)
-            if (!ok) _controlError.value = "Failed to update temperature."
+            val ok = repository.setTargetTemp(targetC)
+            if (!ok) _controlError.value = repository.lastCommandError ?: "Failed to update temperature — check connection."
         }
     }
 
+    /** Set the remaining cook time. */
     fun updateTimer(hours: Int, minutes: Int) {
-        val totalSeconds = (hours * 3600) + (minutes * 60)
+        val totalSeconds = (hours.coerceAtLeast(0) * 3600) + (minutes.coerceAtLeast(0) * 60)
+        if (totalSeconds <= 0) { _controlError.value = "Enter a time greater than zero."; return }
         viewModelScope.launch {
-            val ok = repository.updateCook(timerSeconds = totalSeconds)
-            if (!ok) _controlError.value = "Failed to update timer."
+            val ok = repository.setTimer(totalSeconds)
+            if (!ok) _controlError.value = repository.lastCommandError ?: "The cooker didn't confirm the new timer. Check it on the device."
         }
     }
 
@@ -307,105 +273,16 @@ class AnovaViewModel @Inject constructor(
 
     // ── Thresholds ────────────────────────────────────────────────────────────
 
-    fun acknowledgeAlerts() {
-        _activeAlerts.value = emptyList()
-        lastMinAlertMs = 0L
-        lastMaxAlertMs = 0L
-        snoozeMinUntilMs = 0L
-        snoozeMaxUntilMs = 0L
-        minBreachSinceMs = 0L
-        maxBreachSinceMs = 0L
-        alertManager.cancelTempAlerts()
-    }
+    fun acknowledgeAlerts() = alarms.acknowledge()
+    fun snoozeAlerts() = alarms.snooze()
 
-    fun snoozeAlerts() {
-        val until = System.currentTimeMillis() + SNOOZE_MS
-        if (_activeAlerts.value.any { it.type == AlertType.MIN }) snoozeMinUntilMs = until
-        if (_activeAlerts.value.any { it.type == AlertType.MAX }) snoozeMaxUntilMs = until
-        _activeAlerts.value = emptyList()
-        lastMinAlertMs = 0L
-        lastMaxAlertMs = 0L
-        minBreachSinceMs = 0L
-        maxBreachSinceMs = 0L
-        alertManager.cancelTempAlerts()
-    }
-
+    /** Save thresholds given in the display unit. */
     fun updateThresholds(t: ThresholdSettings) {
-        _thresholds.value = t
-        lastMinAlertMs = 0L
-        lastMaxAlertMs = 0L
-        minBreachSinceMs = 0L
-        maxBreachSinceMs = 0L
-        _activeAlerts.value = emptyList()
-        persistThresholds(t)
+        val celsius = useCelsius.value
+        alarms.update(if (celsius) t else t.copy(
+            minTemp = if (t.minTemp > 0f) Temperatures.fToC(t.minTemp) else 0f,
+            maxTemp = Temperatures.fToC(t.maxTemp)
+        ))
     }
 
-    private fun checkThresholds(state: AnovaDeviceState) {
-        val temp = state.currentTemp ?: return
-        val target = state.targetTemp
-        val t = _thresholds.value
-        val now = System.currentTimeMillis()
-
-        // Track when device reaches target temp during a cook.
-        // Only reset when target temp changes (handled in init), NOT on status change —
-        // otherwise min alerts are silently blocked after the cook finishes and temp drops.
-        if (state.status == AnovaStatus.RUNNING && target != null && temp >= target - 0.5f) {
-            hasReachedTarget = true
-        }
-
-        // Min alert: only fires after device has reached target temp (not during heat-up),
-        // AND only once the breach has persisted for BREACH_DEBOUNCE_MS — a single stray
-        // reading won't trigger it. Re-fires every ALERT_REPEAT_MS while active (unless snoozed).
-        val minCrossed = t.minTempEnabled && hasReachedTarget && temp <= t.minTemp
-        if (minCrossed) {
-            if (minBreachSinceMs == 0L) minBreachSinceMs = now
-            val sustained = (now - minBreachSinceMs) >= BREACH_DEBOUNCE_MS
-            val snoozed = now < snoozeMinUntilMs
-            if (sustained && !snoozed && (lastMinAlertMs == 0L || (now - lastMinAlertMs) >= ALERT_REPEAT_MS)) {
-                lastMinAlertMs = now
-                val msg = "Temp ${fmt(temp)}${state.unit.symbol} — below min ${fmt(t.minTemp)}${state.unit.symbol}"
-                alertManager.postTempAlert(msg, AnovaAlertManager.NOTIFICATION_ID_TEMP_MIN)
-                val others = _activeAlerts.value.filter { it.type != AlertType.MIN }
-                _activeAlerts.value = others + ActiveAlert(msg, AlertType.MIN)
-            }
-        } else {
-            minBreachSinceMs = 0L
-            snoozeMinUntilMs = 0L
-            lastMinAlertMs = 0L
-            if (_activeAlerts.value.any { it.type == AlertType.MIN }) {
-                _activeAlerts.value = _activeAlerts.value.filter { it.type != AlertType.MIN }
-            }
-        }
-
-        val maxCrossed = t.maxTempEnabled && temp >= t.maxTemp
-        if (maxCrossed) {
-            if (maxBreachSinceMs == 0L) maxBreachSinceMs = now
-            val sustained = (now - maxBreachSinceMs) >= BREACH_DEBOUNCE_MS
-            val snoozed = now < snoozeMaxUntilMs
-            if (sustained && !snoozed && (lastMaxAlertMs == 0L || (now - lastMaxAlertMs) >= ALERT_REPEAT_MS)) {
-                lastMaxAlertMs = now
-                val msg = "Temp ${fmt(temp)}${state.unit.symbol} — above max ${fmt(t.maxTemp)}${state.unit.symbol}"
-                alertManager.postTempAlert(msg, AnovaAlertManager.NOTIFICATION_ID_TEMP_MAX)
-                val others = _activeAlerts.value.filter { it.type != AlertType.MAX }
-                _activeAlerts.value = others + ActiveAlert(msg, AlertType.MAX)
-            }
-        } else {
-            maxBreachSinceMs = 0L
-            snoozeMaxUntilMs = 0L
-            lastMaxAlertMs = 0L
-            if (_activeAlerts.value.any { it.type == AlertType.MAX }) {
-                _activeAlerts.value = _activeAlerts.value.filter { it.type != AlertType.MAX }
-            }
-        }
-    }
-
-    companion object {
-        private const val ALERT_REPEAT_MS = 2 * 60 * 1_000L
-        private const val SNOOZE_MS       = 5 * 60 * 1_000L
-        // A threshold breach must persist this long before it fires, filtering out
-        // transient single-reading spikes/dips (sensor noise, stirring, brief drops).
-        private const val BREACH_DEBOUNCE_MS = 45 * 1_000L
-    }
-
-    private fun fmt(t: Float) = "%.1f".format(t)
 }

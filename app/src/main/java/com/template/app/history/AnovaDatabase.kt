@@ -13,7 +13,7 @@ import com.template.app.schedule.ScheduleEntry
 
 @Database(
     entities = [TemperatureReading::class, ScheduleEntry::class, Preset::class],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AnovaDatabase : RoomDatabase() {
@@ -55,6 +55,23 @@ abstract class AnovaDatabase : RoomDatabase() {
             }
         }
 
+        /** Adds the target temp to history rows and an outcome status to schedules. */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL("ALTER TABLE temperature_readings ADD COLUMN targetTemp REAL")
+                database.execSQL("ALTER TABLE schedules ADD COLUMN status TEXT NOT NULL DEFAULT 'PENDING'")
+                database.execSQL("ALTER TABLE schedules ADD COLUMN resultMessage TEXT")
+                database.execSQL("UPDATE schedules SET status = 'DONE' WHERE isPending = 0")
+                // targetTemp is Celsius from v4 on; v3 stored it in the display unit as typed.
+                // No sous-vide setpoint is above 95 °C, so a pending value above that was
+                // typed in °F — convert it rather than sending e.g. "140" as 140 °C.
+                database.execSQL(
+                    "UPDATE schedules SET targetTemp = (targetTemp - 32) * 5.0 / 9.0 " +
+                    "WHERE isPending = 1 AND targetTemp IS NOT NULL AND targetTemp > 95"
+                )
+            }
+        }
+
         fun getInstance(context: Context): AnovaDatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -62,7 +79,7 @@ abstract class AnovaDatabase : RoomDatabase() {
                     AnovaDatabase::class.java,
                     "anova_db"
                 )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build().also { INSTANCE = it }
             }
     }

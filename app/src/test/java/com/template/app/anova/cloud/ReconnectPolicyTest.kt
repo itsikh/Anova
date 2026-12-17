@@ -28,6 +28,8 @@ class ReconnectPolicyTest {
         assertTrue(ReconnectPolicy.looksLikeAuthRejection(401))
         assertTrue(ReconnectPolicy.looksLikeAuthRejection(403))
         assertTrue(ReconnectPolicy.looksLikeAuthRejection(1008))
+        // Anova closes with an empty close frame (reported as 1005) when it rejects the token.
+        assertTrue(ReconnectPolicy.looksLikeAuthRejection(1005))
         assertTrue(ReconnectPolicy.looksLikeAuthRejection(4001))
         assertFalse(ReconnectPolicy.looksLikeAuthRejection(1000))
         assertFalse(ReconnectPolicy.looksLikeAuthRejection(1006))

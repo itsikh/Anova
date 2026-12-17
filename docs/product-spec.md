@@ -25,6 +25,10 @@ monitoring, scheduling, history, and proactive alerts.
 
 See `docs/anova-token-management.md` for the full auth chain.
 
+**Official API first:** the app connects with an Anova Personal Access Token (official
+developer API) when one is saved, and uses the account login above only as a fallback.
+See `docs/anova-cloud-connection.md` → "Official API first".
+
 ---
 
 ## 3. Feature List
@@ -36,26 +40,26 @@ See `docs/anova-token-management.md` for the full auth chain.
 - [x] Timer remaining
 - [x] Device status (Running / Stopped / Disconnected)
 - [x] Connect / Disconnect button
-- [ ] **Start / Stop cook** — send `CMD_APC_START` / `CMD_APC_STOP` via WebSocket
-- [ ] **Change target temperature** — inline edit, send `CMD_APC_UPDATE_COOK`
-- [ ] **Change timer** — inline edit, send `CMD_APC_UPDATE_COOK`
+- [x] **Start / Stop cook** — send `CMD_APC_START` (target °C + timer in one command) / `CMD_APC_STOP` via WebSocket
+- [x] **Change target temperature** — inline edit, send `CMD_APC_SET_TARGET_TEMP` (always `unit: "C"`, 0–95 °C)
+- [x] **Change timer** — inline edit, send `CMD_APC_SET_TIMER`; verified against the next state push, falls back to re-sending `CMD_APC_START` with the new timer
 
 ### 3.2 Scheduling
 
-- [ ] Schedule a **Start** or **Stop** command at a specific date + time
-- [ ] Phone must be on with the app running in the background
-- [ ] If device unreachable at scheduled time: retry on a configurable interval
-- [ ] Alert the user if device remains unreachable after retries
-- [ ] One-time schedules only (no recurrence)
-- [ ] Schedule list: view, edit, delete upcoming schedules
+- [x] Schedule a **Start** or **Stop** command at a specific date + time (date/time pickers; must be in the future)
+- [x] Phone must be on; the app need not be open — an exact alarm starts the foreground service, which connects and runs the command. Alarms are re-armed after reboot / app update. Entries more than 15 min late (phone off) are marked *Missed* instead of running late
+- [x] If device unreachable at scheduled time: retry on a configurable interval
+- [x] Alert the user if device remains unreachable after retries (respects the *Schedule failed* toggle)
+- [x] One-time schedules only (no recurrence)
+- [x] Schedule list: view, edit, delete upcoming schedules; past entries show Done / Failed / Missed with the reason (kept 30 days)
 
 ### 3.3 History
 
-- [ ] Continuous temperature logging while connected
-- [ ] Configurable sample interval (default: **60 min**; range: 1 min – 24 h)
-- [ ] Retention: **30 days** (configurable: 7, 14, 30, 60, 90 days)
-- [ ] **In-app graph**: temperature vs time, per cook session
-- [ ] **Export**: share as CSV (date, temp, target, unit, status, timer_remaining)
+- [x] Continuous temperature logging while connected
+- [x] Configurable sample interval (default: **60 min**; range: 1 min – 24 h)
+- [x] Retention: **30 days** (configurable: 7, 14, 30, 60, 90 days)
+- [x] **In-app graph**: temperature vs time (time-scaled, target as dashed line), per cook session ("Last cook") or by range (6h / 24h / 7d / 30d / all)
+- [x] **Export**: share as CSV (date, temp, target, unit, status, timer_remaining), in the display unit
 
 ### 3.4 Alerts & Notifications
 
@@ -69,6 +73,7 @@ See `docs/anova-token-management.md` for the full auth chain.
 - Trigger: sound alert (loud heads-up, not full-screen)
 - Respects neither DND nor silent mode (`AudioManager.STREAM_ALARM`, `IMPORTANCE_HIGH`)
 - Settable from a dialog (gear icon in top bar)
+- Evaluated in the background (not only while the screen is open); breach must persist 45 s, repeats every 2 min until acknowledged/snoozed; min alarm arms only after the target was reached
 
 #### Event alerts (each configurable on/off in Settings)
 | Event | Default |
@@ -201,51 +206,51 @@ wss://devices.anovaculinary.io/?token=<ANOVA_JWT>&supportedAccessories=APC,APO&p
 | Auth | Firebase REST API + `AnovaFirebaseAuth` |
 | Background | Foreground Service |
 | Widget | AppWidget (Glance API) |
-| Charts | [decide: MPAndroidChart or Vico] |
+| Charts | Compose Canvas (custom) |
 
 ---
 
 ## 7. Implementation Phases
 
-### Phase 1 — Fix auth + WebSocket transport (CURRENT)
-- [ ] Fix Android Google sign-in (signInWithIdp state format issue)
-- [ ] Rewrite `AnovaCloudTransport` to use WebSocket (`anovaculinary.io`)
-- [ ] Implement Anova JWT storage + expiry decode + auto-refresh
-- [ ] Show session expiry in Settings
+### Phase 1 — Fix auth + WebSocket transport
+- [x] Fix Android Google sign-in (signInWithIdp state format issue)
+- [x] Rewrite `AnovaCloudTransport` to use WebSocket (`anovaculinary.io`)
+- [x] Firebase refresh-token storage + auto-refresh; revoked sessions detected and surfaced as "Sign in again" (Anova JWT not needed)
+- [x] Show session state in Settings
 
 ### Phase 2 — Control
-- [ ] Start / Stop cook buttons on Monitor screen
-- [ ] Inline temperature edit
-- [ ] Inline timer edit
-- [ ] Background foreground service (keep WebSocket alive)
-- [ ] Persistent "cook active" notification with Stop / +1h actions
+- [x] Start / Stop cook buttons on Monitor screen
+- [x] Inline temperature edit
+- [x] Inline timer edit
+- [x] Background foreground service (keep WebSocket alive)
+- [x] Persistent "cook active" notification with Stop / +1h actions
 
 ### Phase 3 — Alerts
-- [ ] Threshold alerts (loud, alarm channel)
-- [ ] Cook finished alert
-- [ ] Temp reached target alert
-- [ ] Device offline alert
-- [ ] Per-alert toggles in Settings
+- [x] Threshold alerts (loud, alarm channel)
+- [x] Cook finished alert
+- [x] Temp reached target alert
+- [x] Device offline alert
+- [x] Per-alert toggles in Settings
 
 ### Phase 4 — History
-- [ ] Configurable sample interval (Settings)
-- [ ] Configurable retention (Settings + Room prune)
-- [ ] In-app graph (Vico or MPAndroidChart)
-- [ ] CSV export + share
+- [x] Configurable sample interval (Settings)
+- [x] Configurable retention (Settings + Room prune)
+- [x] In-app graph (Compose Canvas — no chart library)
+- [x] CSV export + share
 
 ### Phase 5 — Scheduling
-- [ ] Schedule entity + DAO
-- [ ] Schedule UI (list + create/edit screen)
-- [ ] Scheduler in foreground service (AlarmManager for exact timing)
-- [ ] Retry logic + "unreachable" alert
-- [ ] Permissions flow (USE_EXACT_ALARM)
+- [x] Schedule entity + DAO
+- [x] Schedule UI (list + create/edit screen)
+- [x] Scheduler in foreground service (AlarmManager for exact timing)
+- [x] Retry logic + "unreachable" alert
+- [x] Permissions flow (USE_EXACT_ALARM)
 
 ### Phase 6 — Widget + Polish
-- [ ] Home screen widget (Glance API)
-- [ ] All permissions requested on startup
-- [ ] Temperature unit toggle (C/F) wired everywhere
-- [ ] Theme selector (Dark / Light / System)
-- [ ] Settings screen complete
+- [x] Home screen widget (Glance API)
+- [x] All permissions requested on startup
+- [x] Temperature unit toggle (C/F) wired everywhere
+- [x] Theme selector (Dark / Light / System)
+- [x] Settings screen complete
 
 ---
 
@@ -259,6 +264,8 @@ wss://devices.anovaculinary.io/?token=<ANOVA_JWT>&supportedAccessories=APC,APO&p
 | No recurring schedules | User confirmed one-time only |
 | Dark theme default | User preference |
 | Celsius default, both units supported | User preference |
+| Celsius is the internal unit everywhere (state, thresholds, schedules, presets, commands) | The cloud pushes both units and accepts commands in °C; converting only at display/input removed a class of °F/°C mix-up bugs |
+| Threshold alarms evaluated in a singleton (`TemperatureAlarms`), not the ViewModel | Alarms must fire while the app is in the background |
 | 30-day history, 60-min sample default | User preference |
 | App must be running for scheduling | Cannot schedule on-device; phone sends command |
 | Firebase refresh token stored | Single sign-in, auto-refresh → see token-management.md |

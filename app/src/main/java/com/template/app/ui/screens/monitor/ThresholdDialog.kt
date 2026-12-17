@@ -28,7 +28,8 @@ import com.template.app.anova.ThresholdSettings
 fun ThresholdDialog(
     current: ThresholdSettings,
     unitSymbol: String,
-    currentTargetTemp: Float?,
+    /** The auto min value for the current target, in the display unit (null = no target yet). */
+    autoMin: Float?,
     autoPct: Float,
     onConfirm: (ThresholdSettings) -> Unit,
     onDismiss: () -> Unit
@@ -74,9 +75,7 @@ fun ThresholdDialog(
                         TextButton(
                             onClick = {
                                 isAuto = true
-                                if (currentTargetTemp != null) {
-                                    minTemp = "%.1f".format(currentTargetTemp * (1f - autoPct))
-                                }
+                                if (autoMin != null) minTemp = "%.1f".format(autoMin)
                             },
                             modifier = Modifier.padding(top = 0.dp)
                         ) {
@@ -113,10 +112,10 @@ fun ThresholdDialog(
                 onConfirm(
                     ThresholdSettings(
                         minTempEnabled = minEnabled,
-                        minTemp = minTemp.toFloatOrNull() ?: current.minTemp,
+                        minTemp = com.template.app.anova.Temperatures.parse(minTemp) ?: current.minTemp,
                         isAutoMin = isAuto,
                         maxTempEnabled = maxEnabled,
-                        maxTemp = maxTemp.toFloatOrNull() ?: current.maxTemp
+                        maxTemp = com.template.app.anova.Temperatures.parse(maxTemp) ?: current.maxTemp
                     )
                 )
                 onDismiss()

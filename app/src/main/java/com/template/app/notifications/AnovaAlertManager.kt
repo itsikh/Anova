@@ -49,9 +49,11 @@ class AnovaAlertManager @Inject constructor(
         const val NOTIFICATION_ID_OFFLINE     = 1004
         const val NOTIFICATION_ID_TEMP_TARGET = 1005
         const val NOTIFICATION_ID_SERVICE     = 1006
-        const val NOTIFICATION_ID_SCHED_FAIL  = 1007
         const val NOTIFICATION_ID_COOK_START  = 1008
         const val NOTIFICATION_ID_AUTH        = 1009
+        const val NOTIFICATION_ID_ACTION_FAIL = 1010
+        /** Schedule failures use this base + (schedule id % 1000) so several don't overwrite each other. */
+        const val NOTIFICATION_ID_SCHED_FAIL_BASE = 2000
 
         const val ACTION_STOP_COOK  = "com.template.app.ACTION_STOP_COOK"
         const val ACTION_ADD_HOUR   = "com.template.app.ACTION_ADD_HOUR"
@@ -78,6 +80,12 @@ class AnovaAlertManager @Inject constructor(
         ringtone.audioAttributes = ALARM_AUDIO
         activeRingtone = ringtone
         ringtone.play()
+    }
+
+    /** Stop an alarm sound that is still playing (alarm tones can run for a long time). */
+    fun stopAlertSound() {
+        activeRingtone?.stop()
+        activeRingtone = null
     }
 
     private fun tapIntent(id: Int): PendingIntent = PendingIntent.getActivity(

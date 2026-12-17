@@ -16,6 +16,7 @@ class TemplateApplication : Application() {
 
     @Inject lateinit var alertManager: com.template.app.notifications.AnovaAlertManager
     @Inject lateinit var anovaSettings: AnovaSettings
+    @Inject lateinit var scheduler: com.template.app.schedule.AnovaScheduler
 
     override fun onCreate() {
         super.onCreate()
@@ -50,5 +51,9 @@ class TemplateApplication : Application() {
         // Sound is no longer stored in the channel; it's played directly via RingtoneManager.
         val savedVibrate = runBlocking { anovaSettings.alertVibrate.first() }
         alertManager.recreateAlertChannels(soundUri = null, vibrate = savedVibrate)
+
+        // Re-arm schedule alarms on every process start (cheap, idempotent) so a schedule
+        // survives reboots, force-stops and updates even if the boot broadcast was missed.
+        scheduler.rescheduleAll()
     }
 }
