@@ -48,7 +48,8 @@ class AnovaViewModel @Inject constructor(
     private val alertManager: AnovaAlertManager,
     private val firebaseAuth: AnovaFirebaseAuth,
     private val alarms: TemperatureAlarms,
-    private val guard: com.template.app.anova.CookGuard
+    private val guard: com.template.app.anova.CookGuard,
+    val readiness: com.template.app.anova.PhoneReadiness
 ) : ViewModel() {
 
     /** Cook guard: is a cook being protected, and which alarms are active. */

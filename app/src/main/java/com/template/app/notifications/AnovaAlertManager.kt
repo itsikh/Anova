@@ -61,6 +61,8 @@ class AnovaAlertManager @Inject constructor(
         /** Cook-guard info ("resumed", "back online"). Guard alarms use 1020–1029. */
         const val NOTIFICATION_ID_GUARD_INFO  = 1011
         const val NOTIFICATION_ID_TEST_ALARM  = 1012
+        /** A permission the cook guard needs was taken away (e.g. reset by an app update). */
+        const val NOTIFICATION_ID_READINESS   = 1013
         /** Schedule failures use this base + (schedule id % 1000) so several don't overwrite each other. */
         const val NOTIFICATION_ID_SCHED_FAIL_BASE = 2000
         private const val STOP_SOUND_REQUEST = 3000
@@ -222,6 +224,30 @@ class AnovaAlertManager @Inject constructor(
     }
 
     fun cancel(notificationId: Int) = nm.cancel(notificationId)
+
+    /**
+     * A setting the cook guard needs was turned off. Tapping opens that system setting
+     * directly ([fixIntent]; the app if there's none). A heads-up, not the alarm loop.
+     */
+    fun postReadinessLost(title: String, message: String, fixIntent: Intent?) {
+        val channel = alertsChannelId()
+        val tap = fixIntent?.let {
+            PendingIntent.getActivity(
+                context, NOTIFICATION_ID_READINESS,
+                Intent(it).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        } ?: tapIntent(NOTIFICATION_ID_READINESS)
+        nm.notify(NOTIFICATION_ID_READINESS, NotificationCompat.Builder(context, channel)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(tap)
+            .setAutoCancel(true)
+            .build())
+    }
 
     // ── Cook-guard critical alarms ────────────────────────────────────────────
 

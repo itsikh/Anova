@@ -170,7 +170,7 @@ fun SettingsScreen(
             ) {
 
                 // ── Ready for tonight? ────────────────────────────────────────
-                BackgroundRunningCard(onTestAlarm = { viewModel.testAlarm() }, alarmVolumeOk = { viewModel.alarmVolumeOk() })
+                BackgroundRunningCard(readiness = viewModel.readiness, onTestAlarm = { viewModel.testAlarm() })
 
                 Spacer(Modifier.height(16.dp))
 
@@ -959,93 +959,57 @@ private fun CookGuardCard(viewModel: SettingsViewModel) {
  * and a Test alarm button; otherwise the items to fix are listed first.
  */
 @Composable
-private fun BackgroundRunningCard(onTestAlarm: () -> Unit, alarmVolumeOk: () -> Boolean) {
+private fun BackgroundRunningCard(readiness: com.template.app.anova.PhoneReadiness, onTestAlarm: () -> Unit) {
     val context = LocalContext.current
-    val pm = context.getSystemService(android.os.PowerManager::class.java)
-    val am = context.getSystemService(android.app.ActivityManager::class.java)
-    val nm = context.getSystemService(android.app.NotificationManager::class.java)
-
-    fun batteryExemptNow() = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
-    // Notifications can be off with the permission granted (app or system toggle), so ask
-    // the notification manager, not just the permission.
-    fun notificationsOnNow() = androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
-    // "Restricted" battery (Samsung: Settings → Apps → Anova → Battery) blocks background work
-    // even when the app is otherwise exempt.
-    fun backgroundRestrictedNow() = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P &&
-        am?.isBackgroundRestricted == true
-    fun exactAlarmsNow() = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S ||
-        context.getSystemService(android.app.AlarmManager::class.java)?.canScheduleExactAlarms() == true
-    // Android 14+: showing the alarm screen over the lock screen needs the user's OK.
-    fun fullScreenNow() = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
-        nm?.canUseFullScreenIntent() == true
-
-    var batteryExempt by remember { mutableStateOf(batteryExemptNow()) }
-    var notificationsOn by remember { mutableStateOf(notificationsOnNow()) }
-    var backgroundRestricted by remember { mutableStateOf(backgroundRestrictedNow()) }
-    var exactAlarms by remember { mutableStateOf(exactAlarmsNow()) }
-    var fullScreen by remember { mutableStateOf(fullScreenNow()) }
-    var volumeOk by remember { mutableStateOf(alarmVolumeOk()) }
+    val failing by readiness.failing.collectAsState()
     var showAll by remember { mutableStateOf(false) }
 
     // Re-check whenever the screen resumes — i.e. after returning from system settings.
     val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
     androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
         val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
-            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                batteryExempt = batteryExemptNow()
-                notificationsOn = notificationsOnNow()
-                backgroundRestricted = backgroundRestrictedNow()
-                exactAlarms = exactAlarmsNow()
-                fullScreen = fullScreenNow()
-                volumeOk = alarmVolumeOk()
-            }
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) readiness.refresh()
         }
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
 
-    fun open(intent: Intent) { runCatching { context.startActivity(intent) } }
-    val pkgUri = android.net.Uri.parse("package:${context.packageName}")
-    val backgroundOk = batteryExempt && !backgroundRestricted
-
     data class Check(val label: String, val ok: Boolean, val description: String, val fix: String?, val onFix: () -> Unit)
-    val checks = listOf(
-        Check("Battery optimization off", batteryExempt,
-            if (batteryExempt) "Android won't stop the app while you sleep" else "Android may stop the app while you sleep",
-            "Fix") { open(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).setData(pkgUri)) },
-        Check("Background activity allowed", backgroundOk,
-            when {
+    val backgroundRestricted = com.template.app.anova.PhoneReadiness.Check.BATTERY !in failing &&
+        com.template.app.anova.PhoneReadiness.Check.BACKGROUND in failing
+    val checks = com.template.app.anova.PhoneReadiness.Check.entries.map { c ->
+        val ok = c !in failing
+        val description = when (c) {
+            com.template.app.anova.PhoneReadiness.Check.BATTERY ->
+                if (ok) "Android won't stop the app while you sleep" else "Android may stop the app while you sleep"
+            com.template.app.anova.PhoneReadiness.Check.BACKGROUND -> when {
+                ok -> "The connection stays alive in the background"
                 backgroundRestricted -> "Battery is set to \"Restricted\" — the connection is cut in the background. " +
                     "Open App settings → Battery → \"Unrestricted\"."
-                backgroundOk -> "The connection stays alive in the background"
                 else -> "Set Settings → Apps → Anova → Battery to \"Unrestricted\" (on some phones also enable \"Autostart\")."
-            },
-            "Open app settings") { open(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).setData(pkgUri)) },
-        Check("Notifications on", notificationsOn,
-            if (notificationsOn) "Alarms reach you with the app closed" else "Turn notifications on so alarms can reach you",
-            "Fix") {
-            open(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName))
-        },
-        Check("Alarm screen over the lock screen", fullScreen,
-            if (fullScreen) "An alarm wakes the screen and shows what happened"
-            else "Allow \"full-screen notifications\" so an alarm wakes the screen — otherwise it's only a notification",
-            "Fix") {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-                open(Intent(android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).setData(pkgUri))
-        },
-        Check("Alarms & reminders allowed", exactAlarms,
-            if (exactAlarms) "The cook guard wakes the app on time in deep sleep"
-            else "Allow \"Alarms & reminders\" so checks run on time in deep sleep",
-            "Fix") {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S)
-                open(Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).setData(pkgUri))
-        },
-        Check("Alarm volume on", volumeOk,
-            if (volumeOk) "Alarms sound through Silent and Do Not Disturb"
-            else "Your alarm volume is 0 — cook alarms would be silent. Turn it up in Sound settings.",
-            null) {}
-    )
+            }
+            com.template.app.anova.PhoneReadiness.Check.NOTIFICATIONS ->
+                if (ok) "Alarms reach you with the app closed" else "Turn notifications on so alarms can reach you"
+            com.template.app.anova.PhoneReadiness.Check.LOCK_SCREEN ->
+                if (ok) "An alarm wakes the screen and shows what happened"
+                else "Allow \"full-screen notifications\" so an alarm wakes the screen — otherwise it's only a notification. " +
+                    "Android can turn this off when the app updates; you'll be told if it does."
+            com.template.app.anova.PhoneReadiness.Check.EXACT_ALARMS ->
+                if (ok) "The cook guard wakes the app on time in deep sleep"
+                else "Allow \"Alarms & reminders\" so checks run on time in deep sleep"
+            com.template.app.anova.PhoneReadiness.Check.VOLUME ->
+                if (ok) "Alarms sound through Silent and Do Not Disturb"
+                else "Your alarm volume is 0 — cook alarms would be silent. Turn it up in Sound settings."
+        }
+        val fix = when (c) {
+            com.template.app.anova.PhoneReadiness.Check.BACKGROUND -> "Open app settings"
+            com.template.app.anova.PhoneReadiness.Check.VOLUME -> "Sound settings"
+            else -> "Fix"
+        }
+        Check(c.label, ok, description, fix) {
+            readiness.fixIntent(c)?.let { runCatching { context.startActivity(it) } }
+        }
+    }
     val okCount = checks.count { it.ok }
     val allGood = okCount == checks.size
 
@@ -1069,7 +1033,7 @@ private fun BackgroundRunningCard(onTestAlarm: () -> Unit, alarmVolumeOk: () -> 
             }
         }
         OutlinedButton(
-            onClick = { onTestAlarm(); volumeOk = alarmVolumeOk() },
+            onClick = { onTestAlarm(); readiness.refresh() },
             modifier = Modifier.fillMaxWidth().height(48.dp)
         ) { Text("Test alarm (5 seconds)") }
 

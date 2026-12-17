@@ -66,6 +66,7 @@ class SettingsViewModel @Inject constructor(
     private val alertManager: com.template.app.notifications.AnovaAlertManager,
     private val firebaseAuth: AnovaFirebaseAuth,
     private val anovaAccessToken: com.template.app.anova.cloud.AnovaAccessToken,
+    val readiness: com.template.app.anova.PhoneReadiness,
     @ApplicationContext private val context: Context
 ) : ViewModel() {
 

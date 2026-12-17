@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -119,6 +120,7 @@ fun MonitorScreen(
     val cloudAuthMode        by vm.cloudAuthMode.collectAsState()
     val guardStatus          by vm.guardStatus.collectAsState()
     val presets              by presetsVm.presets.collectAsState()
+    val notReady             by vm.readiness.failing.collectAsState()
     val guardActive = guardStatus.active
 
     val coroutineScope = rememberCoroutineScope()
@@ -281,6 +283,20 @@ fun MonitorScreen(
                         VSpace(16.dp)
                         Text(text, fontSize = 15.sp, color = if (warn) Night.Warn else Night.Safe,
                             fontWeight = FontWeight.Medium)
+                    }
+                    // A setting the guard needs is off (Android can reset one on an app update):
+                    // say so where it's seen, one tap to the setting.
+                    notReady.firstOrNull()?.takeIf { guardActive }?.let { check ->
+                        VSpace(10.dp)
+                        Text(
+                            "Not fully protected: ${check.problem.replaceFirstChar { it.lowercase() }}" +
+                                (if (notReady.size > 1) " (+${notReady.size - 1} more)" else "") + " — tap to fix",
+                            fontSize = 15.sp, lineHeight = 21.sp, color = Night.Warn, fontWeight = FontWeight.Medium,
+                            modifier = Modifier.clickable(onClickLabel = "Open the setting") {
+                                vm.readiness.fixIntent(check)?.let { runCatching { context.startActivity(it) } }
+                                    ?: onOpenSettings()
+                            }
+                        )
                     }
                     if (accessTokenStatus == AccessTokenStatus.REJECTED && usesCloud) {
                         VSpace(10.dp)

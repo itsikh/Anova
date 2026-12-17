@@ -7,9 +7,11 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -27,6 +29,7 @@ class AnovaSettings @Inject constructor(
         val KEY_GUARD_AUTO_RESUME   = booleanPreferencesKey("guard_auto_resume")
         val KEY_GUARD_SAFE_TEMP_C   = floatPreferencesKey("guard_safe_temp_c")
         val KEY_GUARD_SESSION       = stringPreferencesKey("guard_session")
+        val KEY_READINESS_OK        = stringSetPreferencesKey("readiness_ok")
         val KEY_LOCAL_WIFI_IP       = stringPreferencesKey("local_wifi_ip")
         val KEY_CLOUD_EMAIL         = stringPreferencesKey("cloud_email")
         val KEY_LOCAL_POLL_MS       = longPreferencesKey("local_poll_ms")
@@ -205,4 +208,8 @@ class AnovaSettings @Inject constructor(
     suspend fun setGuardSession(json: String?) = store.edit {
         if (json == null) it.remove(KEY_GUARD_SESSION) else it[KEY_GUARD_SESSION] = json
     }
+
+    /** Phone-readiness checks that were OK at the last check (null = never checked). */
+    suspend fun readinessOk(): Set<String>? = store.data.first()[KEY_READINESS_OK]
+    suspend fun setReadinessOk(names: Set<String>) = store.edit { it[KEY_READINESS_OK] = names }
 }

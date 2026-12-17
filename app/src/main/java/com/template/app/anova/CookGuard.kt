@@ -859,12 +859,17 @@ class GuardHeartbeatReceiver : BroadcastReceiver() {
     @Inject lateinit var guard: CookGuard
     // Injected so the repository exists (it attaches itself to the guard) after a process restart.
     @Inject lateinit var repository: AnovaRepository
+    @Inject lateinit var readiness: PhoneReadiness
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != CookGuard.ACTION_HEARTBEAT) return
         val pending = goAsync()
         CoroutineScope(Dispatchers.Default).launch {
-            try { guard.tickAndWait() } finally { pending.finish() }
+            try {
+                guard.tickAndWait()
+                // A permission taken away mid-cook (phone put the app to sleep, …) is told now.
+                readiness.checkForLost("cook guard check", notify = true)
+            } finally { pending.finish() }
         }
     }
 }

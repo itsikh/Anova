@@ -145,6 +145,8 @@ While a cook runs — and after it stops unexpectedly — the cook guard watches
 
 Order: **Ready for an overnight cook** card on top (green when all 6 phone checks pass — battery optimization, background activity, notifications, alarm screen over the lock screen, alarms & reminders, alarm volume — with Test alarm; failing checks listed with a Fix button, the rest behind "Show all"), then Cook guard, Alarm sound, Cooker (account/token status, unit, event alerts), App (GitHub token, updates, backup, support), and **Advanced settings** collapsed (history sampling/retention, schedule retries, auto-min threshold, reconnect intervals). The app is always dark (the old Light/System theme choice was removed with the Bedside design).
 
+**Lost permissions are reported** (`PhoneReadiness`): Android can take a permission back on its own — an app update reset "full-screen notifications" (#31), phones put apps back to sleep. The checks that were OK are saved; after an update or reboot, and at every cook-guard heartbeat, one that has gone missing posts a notification ("The lock-screen alarm is off — … Tap to turn it back on") that opens that exact system setting. During a guarded cook the main screen also shows "Not fully protected: … — tap to fix". Alarm volume is shown but never notified (turning it down is normal).
+
 | Setting | Default | Notes |
 |---|---|---|
 | Temperature unit | Celsius | Toggle C / F |

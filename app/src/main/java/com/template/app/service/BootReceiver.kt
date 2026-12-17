@@ -22,6 +22,7 @@ class BootReceiver : BroadcastReceiver() {
 
     @Inject lateinit var settings: AnovaSettings
     @Inject lateinit var scheduler: AnovaScheduler
+    @Inject lateinit var readiness: com.template.app.anova.PhoneReadiness
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED &&
@@ -30,6 +31,13 @@ class BootReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 scheduler.rescheduleAll()
+                // Android can reset a permission on update (issue #31: full-screen alarms):
+                // tell the user now rather than find out at 3 a.m.
+                readiness.checkForLost(
+                    if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) com.template.app.anova.PhoneReadiness.REASON_UPDATE
+                    else "phone restarted",
+                    notify = true
+                )
                 if (settings.autoReconnectOnBoot.first()) {
                     val serviceIntent = Intent(context, AnovaMonitorService::class.java)
                         .putExtra(AnovaMonitorService.EXTRA_AUTO_CONNECT, true)

@@ -68,6 +68,7 @@ class MainActivity : FragmentActivity() {
     @Inject lateinit var crashAutoReporter: CrashAutoReporter
     @Inject lateinit var alertManager: com.template.app.notifications.AnovaAlertManager
     @Inject lateinit var guard: com.template.app.anova.CookGuard
+    @Inject lateinit var readiness: com.template.app.anova.PhoneReadiness
 
     override fun onResume() {
         super.onResume()
@@ -79,6 +80,9 @@ class MainActivity : FragmentActivity() {
             // The user opened the app (the alarm screen is on top): silence a ringing alert.
             alertManager.stopAlertSound()
         }
+        // Back from system settings, or opened after a change: re-read what's allowed (the
+        // screens show it, so no notification here).
+        lifecycleScope.launch { readiness.checkForLost("app opened", notify = false) }
     }
 
     override fun onNewIntent(intent: Intent) {
