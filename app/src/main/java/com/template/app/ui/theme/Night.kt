@@ -49,6 +49,10 @@ object Night {
     val Tile        = Color(0xFF1E1E1E)   // buttons/tiles on a panel
     val Divider     = Color(0xFF1F1F1F)
     val Handle      = Color(0xFF3A3A3A)
+    /** Outline of tiles, chips and buttons on a panel — keeps each one distinct. */
+    val Edge        = Color(0xFF424242)
+    /** Outline of the bottom panel against the black page. */
+    val PanelEdge   = Color(0xFF333333)
 
     val Text        = Color(0xFFE6E6E6)
     val TextSoft    = Color(0xFFC9C9C9)
@@ -63,7 +67,7 @@ object Night {
     val Safe        = Color(0xFF8FB8E6)   // protection / food-safety line
     val Warn        = Color(0xFFF2C86B)   // reconnecting, needs a look
     val Danger      = Color(0xFFFF8A78)
-    val DangerLine  = Color(0xFF4A2A24)
+    val DangerLine  = Color(0xFF7A3B32)
     val Good        = Color(0xFF7FD9AE)
     val GoodBg      = Color(0xFF10201A)
 
@@ -86,6 +90,7 @@ fun NightPanel(modifier: Modifier = Modifier, content: @Composable ColumnScope.(
             .fillMaxWidth()
             .clip(Night.panelShape)
             .background(Night.Panel)
+            .border(1.dp, Night.PanelEdge, Night.panelShape)
             .navigationBarsPadding()
             .padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -140,6 +145,7 @@ fun NightSecondaryButton(
         enabled = enabled,
         modifier = modifier.height(height),
         shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, Night.Edge),
         colors = ButtonDefaults.buttonColors(
             containerColor = Night.Tile, contentColor = Night.Text,
             disabledContainerColor = Night.Tile, disabledContentColor = Night.TextFaint
@@ -162,7 +168,7 @@ fun RowScope.NightTile(
         enabled = enabled,
         modifier = Modifier.weight(1f).height(76.dp),
         shape = RoundedCornerShape(20.dp),
-        border = border ?: BorderStroke(0.dp, Color.Transparent),
+        border = border ?: BorderStroke(1.dp, if (enabled) Night.Edge else Night.Divider),
         contentPadding = PaddingValues(4.dp),
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = if (border == null) Night.Tile else Color.Transparent,
@@ -185,7 +191,7 @@ fun RowScope.NightChip(text: String, selected: Boolean = false, onClick: () -> U
         modifier = Modifier.weight(1f).height(46.dp),
         shape = RoundedCornerShape(14.dp),
         contentPadding = PaddingValues(horizontal = 2.dp),
-        border = if (selected) BorderStroke(1.5.dp, Night.Accent) else BorderStroke(0.dp, Color.Transparent),
+        border = if (selected) BorderStroke(1.5.dp, Night.Accent) else BorderStroke(1.dp, Night.Edge),
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = if (selected) Night.AccentBg else Night.Tile,
             contentColor = if (selected) Night.AccentSoft else Night.TextSoft

@@ -609,7 +609,7 @@ private fun androidx.compose.foundation.layout.RowScope.PresetTile(
         onClick = onClick,
         modifier = Modifier.weight(1f).height(76.dp),
         shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
-        border = BorderStroke(1.5.dp, if (selected) Night.Accent else Color.Transparent),
+        border = if (selected) BorderStroke(1.5.dp, Night.Accent) else BorderStroke(1.dp, Night.Edge),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(6.dp),
         colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
             containerColor = if (selected) Night.AccentBg else Night.Tile, contentColor = Night.Text

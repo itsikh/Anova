@@ -71,7 +71,7 @@ fun HoldToStopButton(
         modifier = modifier
             .height(76.dp)
             .clip(shape)
-            .border(1.5.dp, if (active) Night.DangerLine else Night.Tile, shape)
+            .border(1.5.dp, if (active) Night.DangerLine else Night.Divider, shape)
             .semantics(mergeDescendants = true) {
                 role = Role.Button
                 contentDescription = "Stop cook"
