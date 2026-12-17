@@ -311,3 +311,19 @@ setTimeout(() => ws.close(), 15000);
 | Temperatures/status are always null | Parsing flat `body.*` instead of nested `payload.state.nodes.*` | Use the nested structure above |
 | `EVENT_APC_WIFI_LIST` has no devices | Device offline or not on account | Power cycle device, check Wi-Fi |
 | Timer is always null | Reading non-existent `elapsed` field | Calculate from `initial - elapsed(startedAtTimestamp)` |
+
+## State fields used for cook protection (recorded 2026-12-17, Precision Cooker 3.0, firmware 01.02.05)
+
+A 15-minute read-only recording during a running cook showed `EVENT_APC_STATE` pushes every ~20 s on average (0.9 s – 2 min apart; they follow temperature changes of 0.01 °C), so 15 min without a push means something is wrong. Fields beyond the basics:
+
+| Field | Meaning | Used for |
+|---|---|---|
+| `nodes.lowWater.warning` / `.empty` | Water level low / too low (cooker stops heating) | Cook guard "Water level low" alarm |
+| `systemInfo.triacsFailed` | Heater switching element failed | Cook guard "Heater fault" alarm |
+| `systemInfo.online` | Cooker connected to the cloud — blips to `false` for a few seconds at times | "Cooker offline" alarm after 90 s |
+| `state.resumeAfterPowerInterruption` | The cooker's own setting to restart its cook after a power cut (was `false`) | Parsed into `CookerHealth.resumesAfterPowerCut` (not shown yet) |
+| `state.mode` | `cook` / `idle`; other values (e.g. startup after power returns, `low_water`, `device_failure` — names not yet observed) are treated as "not cooking" | Stop detection; any mode other than `cook`/`idle` counts as power-cut evidence for auto-resume and is named in the alarm |
+| `state.updatedTimestamp` | Cloud-side time of the state. On every (re)connect the server first replays its last state with the old time (seen: 52 s old) | Cook guard freshness: only a newer `updatedTimestamp` counts as a new reading |
+| `cook.originSource` | `api` for a cook started with a personal access token | — |
+| `systemInfo.lastConnectedTimestamp` / `lastDisconnectedTimestamp` | Cloud connection history of the cooker | — |
+

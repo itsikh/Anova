@@ -24,6 +24,9 @@ class AnovaSettings @Inject constructor(
 
     companion object {
         val KEY_CONNECTION_MODE     = stringPreferencesKey("connection_mode")
+        val KEY_GUARD_AUTO_RESUME   = booleanPreferencesKey("guard_auto_resume")
+        val KEY_GUARD_SAFE_TEMP_C   = floatPreferencesKey("guard_safe_temp_c")
+        val KEY_GUARD_SESSION       = stringPreferencesKey("guard_session")
         val KEY_LOCAL_WIFI_IP       = stringPreferencesKey("local_wifi_ip")
         val KEY_CLOUD_EMAIL         = stringPreferencesKey("cloud_email")
         val KEY_LOCAL_POLL_MS       = longPreferencesKey("local_poll_ms")
@@ -80,6 +83,8 @@ class AnovaSettings @Inject constructor(
         const val DEFAULT_THRESHOLD_AUTO_PCT = 0.10f  // 10% below target
         /** Silent-retry backoff before alerting: 1, 3, 6 min → alert after ~10 min total offline. */
         const val DEFAULT_RECONNECT_INTERVALS = "1,3,6"
+        /** 54.5 °C ≈ 130 °F, the usual lower bound for holding food safely. */
+        const val DEFAULT_GUARD_SAFE_TEMP_C = 54.5f
 
         /** Parse a CSV of minutes into a sanitized list of positive ints; falls back to [1,3,6]. */
         fun parseReconnectIntervals(csv: String?): List<Int> {
@@ -160,7 +165,8 @@ class AnovaSettings @Inject constructor(
     }
     suspend fun setAlertVibrate(on: Boolean) = store.edit { it[KEY_ALERT_VIBRATE] = on }
 
-    val thresholdMinEnabled: Flow<Boolean> = store.data.map { it[KEY_THRESHOLD_MIN_ENABLED] ?: false }
+    // On by default: a low-temperature alarm is the core protection for a long cook.
+    val thresholdMinEnabled: Flow<Boolean> = store.data.map { it[KEY_THRESHOLD_MIN_ENABLED] ?: true }
     val thresholdMinTemp:    Flow<Float>   = store.data.map { it[KEY_THRESHOLD_MIN_TEMP]?.toFloatOrNull() ?: 0f }
     val thresholdMinAuto:    Flow<Boolean> = store.data.map { it[KEY_THRESHOLD_MIN_AUTO]   ?: true }
     val thresholdMaxEnabled: Flow<Boolean> = store.data.map { it[KEY_THRESHOLD_MAX_ENABLED] ?: false }
@@ -182,5 +188,21 @@ class AnovaSettings @Inject constructor(
         it[KEY_THRESHOLD_MIN_AUTO]    = isAutoMin
         it[KEY_THRESHOLD_MAX_ENABLED] = maxEnabled
         it[KEY_THRESHOLD_MAX_TEMP]    = maxTemp.toString()
+    }
+
+    // ── Cook guard ────────────────────────────────────────────────────────────
+
+    /** Restart a cook that stopped unexpectedly (power cut, fault) with the same settings. */
+    val guardAutoResume: Flow<Boolean> = store.data.map { it[KEY_GUARD_AUTO_RESUME] ?: false }
+    suspend fun setGuardAutoResume(on: Boolean) = store.edit { it[KEY_GUARD_AUTO_RESUME] = on }
+
+    /** Food-safety line (°C): time the water spends below it during a cook is tracked and alarmed. */
+    val guardSafeTempC: Flow<Float> = store.data.map { it[KEY_GUARD_SAFE_TEMP_C] ?: DEFAULT_GUARD_SAFE_TEMP_C }
+    suspend fun setGuardSafeTempC(c: Float) = store.edit { it[KEY_GUARD_SAFE_TEMP_C] = c }
+
+    /** The guarded cook in progress (JSON), so protection survives the app being restarted. */
+    val guardSession: Flow<String?> = store.data.map { it[KEY_GUARD_SESSION] }
+    suspend fun setGuardSession(json: String?) = store.edit {
+        if (json == null) it.remove(KEY_GUARD_SESSION) else it[KEY_GUARD_SESSION] = json
     }
 }

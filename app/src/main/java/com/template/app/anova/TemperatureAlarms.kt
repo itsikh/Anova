@@ -98,15 +98,19 @@ class TemperatureAlarms @Inject constructor(
         }
     }
 
-    /** Feed every device state update here (temperatures in [state].unit). */
-    fun onState(state: AnovaDeviceState) {
+    /**
+     * Feed every device state update here (temperatures in [state].unit). [cookExpected]: a
+     * cook should be running — true while running, and after an unexpected stop (so the low
+     * alarm keeps guarding the cooling water).
+     */
+    fun onState(state: AnovaDeviceState, cookExpected: Boolean = state.status == AnovaStatus.RUNNING) {
         if (!loaded) return
         val unit = state.unit
         val currentC = state.currentTemp?.let { Temperatures.toCelsius(it, unit) }
         val targetC = state.targetTemp?.let { Temperatures.toCelsius(it, unit) }
         val events = synchronized(lock) {
             if (targetC != null) trackTarget(targetC)
-            evaluator.evaluate(currentC, targetC, state.status == AnovaStatus.RUNNING,
+            evaluator.evaluate(currentC, targetC, cookExpected,
                 _thresholds.value, System.currentTimeMillis())
                 .also { _minArmed.value = evaluator.minArmed }
         }

@@ -383,9 +383,15 @@ fun SettingsScreen(
                 Spacer(Modifier.height(16.dp))
 
                 // ── Background & Battery ──────────────────────────────────────
+                SectionHeader("Cook Guard")
+                Spacer(Modifier.height(8.dp))
+                CookGuardCard(viewModel)
+
+                Spacer(Modifier.height(16.dp))
+
                 SectionHeader("Background & Battery")
                 Spacer(Modifier.height(8.dp))
-                BackgroundRunningCard()
+                BackgroundRunningCard(onTestAlarm = { viewModel.testAlarm() }, alarmVolumeOk = { viewModel.alarmVolumeOk() })
 
                 Spacer(Modifier.height(16.dp))
 
@@ -899,8 +905,63 @@ private fun AlertToggleRow(label: String, checked: Boolean, onToggle: (Boolean) 
  * the app running reliably in the background during an active cook. Every row reflects the
  * phone's actual state, re-checked each time the user comes back from system settings.
  */
+/** Cook guard options: what protects a long cook overnight. */
 @Composable
-private fun BackgroundRunningCard() {
+private fun CookGuardCard(viewModel: SettingsViewModel) {
+    val autoResume by viewModel.guardAutoResume.collectAsState()
+    val safeC by viewModel.guardSafeTempC.collectAsState()
+    val celsius by viewModel.tempUnitCelsius.collectAsState()
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                "While a cook runs, the app alarms — loudly, through Silent and Do Not Disturb, every " +
+                    "2 minutes until you acknowledge — if the cook stops, the cooker goes offline, the " +
+                    "connection is lost, readings stop arriving, or the water drops below the safe line. " +
+                    "It keeps reconnecting all night.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            HorizontalDivider()
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) {
+                    Text("Restart a stopped cook automatically", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "After a power cut or fault, restart at the same temperature with the time it had left " +
+                            "(the cook still ends when planned). You're alerted either way. Note: a stop pressed " +
+                            "on the cooker itself is restarted too — stop from this app instead.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Switch(checked = autoResume, onCheckedChange = { viewModel.setGuardAutoResume(it) })
+            }
+            HorizontalDivider()
+            Text("Food-safety line", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "Time the water spends below this is tracked and alarmed. For a cook set below it, " +
+                    "5° under the target is used instead.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                listOf(52f, 54.5f, 57f, 60f).forEach { c ->
+                    FilterChip(
+                        selected = kotlin.math.abs(safeC - c) < 0.05f,
+                        onClick = { viewModel.setGuardSafeTempC(c) },
+                        label = {
+                            Text(if (celsius) "%.1f°C".format(c)
+                                 else "%.0f°F".format(com.template.app.anova.Temperatures.cToF(c)))
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BackgroundRunningCard(onTestAlarm: () -> Unit, alarmVolumeOk: () -> Boolean) {
     val context = LocalContext.current
     val pm = context.getSystemService(android.os.PowerManager::class.java)
     val am = context.getSystemService(android.app.ActivityManager::class.java)
@@ -917,6 +978,10 @@ private fun BackgroundRunningCard() {
     var batteryExempt by remember { mutableStateOf(batteryExemptNow()) }
     var notificationsOn by remember { mutableStateOf(notificationsOnNow()) }
     var backgroundRestricted by remember { mutableStateOf(backgroundRestrictedNow()) }
+    fun exactAlarmsNow() = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S ||
+        context.getSystemService(android.app.AlarmManager::class.java)?.canScheduleExactAlarms() == true
+    var exactAlarms by remember { mutableStateOf(exactAlarmsNow()) }
+    var volumeOk by remember { mutableStateOf(alarmVolumeOk()) }
 
     // Re-check whenever the screen resumes — i.e. after returning from system settings.
     val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
@@ -926,6 +991,8 @@ private fun BackgroundRunningCard() {
                 batteryExempt = batteryExemptNow()
                 notificationsOn = notificationsOnNow()
                 backgroundRestricted = backgroundRestrictedNow()
+                exactAlarms = exactAlarmsNow()
+                volumeOk = alarmVolumeOk()
             }
         }
         lifecycleOwner.lifecycle.addObserver(obs)
@@ -945,7 +1012,7 @@ private fun BackgroundRunningCard() {
             Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            val allGood = batteryExempt && notificationsOn && !backgroundRestricted
+            val allGood = batteryExempt && notificationsOn && !backgroundRestricted && exactAlarms && volumeOk
             Text(
                 if (allGood) "All set — the app can stay active and send alerts while you sleep."
                 else "For the app to stay active and send alerts while you sleep, complete the checklist below.",
@@ -1008,6 +1075,35 @@ private fun BackgroundRunningCard() {
                 checked = backgroundOk,
                 buttonLabel = if (backgroundOk) null else "Open App Settings",
                 onButtonClick = openAppDetails
+            )
+
+            HorizontalDivider()
+
+            // 4. Exact alarms (the cook guard's wake-ups in deep sleep, schedules)
+            BackgroundCheckRow(
+                label = "Alarms & reminders allowed",
+                description = if (exactAlarms) "The cook guard can wake the app on time during the night"
+                              else "Allow \"Alarms & reminders\" so checks run on time in deep sleep",
+                checked = exactAlarms,
+                buttonLabel = if (exactAlarms) null else "Fix",
+                onButtonClick = {
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                        context.startActivity(Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
+                            .setData(android.net.Uri.parse("package:${context.packageName}")))
+                    }
+                }
+            )
+
+            HorizontalDivider()
+
+            // 5. Alarm volume — alarms play on the alarm stream, which can be turned down to 0
+            BackgroundCheckRow(
+                label = "Alarm volume on",
+                description = if (volumeOk) "Alarms will be heard — tap Test alarm to check how loud"
+                              else "Your alarm volume is 0 — cook alarms would be silent. Turn it up in Sound settings.",
+                checked = volumeOk,
+                buttonLabel = "Test alarm",
+                onButtonClick = { onTestAlarm(); volumeOk = alarmVolumeOk() }
             )
         }
     }

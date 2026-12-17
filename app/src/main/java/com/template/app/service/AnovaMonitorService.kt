@@ -22,6 +22,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -53,6 +55,7 @@ class AnovaMonitorService : Service() {
     @Inject lateinit var repository: AnovaRepository
     @Inject lateinit var scheduler: AnovaScheduler
     @Inject lateinit var settings: AnovaSettings
+    @Inject lateinit var guard: com.template.app.anova.CookGuard
 
     private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var stateJob: Job? = null
@@ -107,13 +110,16 @@ class AnovaMonitorService : Service() {
             var sawActive = false
             launch {
                 delay(STARTUP_GRACE_MS)
-                if (!sawActive && !scheduler.busy.value &&
+                if (!sawActive && !scheduler.busy.value && !guard.status.value.active &&
                     repository.deviceState.value.connectionState == ConnectionState.DISCONNECTED) {
                     AppLogger.i(TAG, "No connection attempt within grace period — stopping")
                     stopSelf()
                 }
             }
-            combine(repository.deviceState, scheduler.busy) { s, busy -> s to busy }.collect { (state, busy) ->
+            // A guarded cook (running, or stopped and alarming) keeps the service — and so the
+            // process, its alarms and its reconnects — alive even while disconnected.
+            val guarding = guard.status.map { it.active || it.alarms.isNotEmpty() }.distinctUntilChanged()
+            combine(repository.deviceState, scheduler.busy, guarding) { s, busy, g -> s to (busy || g) }.collect { (state, busy) ->
                 if (state.connectionState != ConnectionState.DISCONNECTED) sawActive = true
                 val cooking = state.status == AnovaStatus.RUNNING &&
                     state.connectionState == ConnectionState.CONNECTED

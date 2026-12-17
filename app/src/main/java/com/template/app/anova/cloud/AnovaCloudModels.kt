@@ -88,12 +88,20 @@ data class ApcStatePayload(
 data class ApcStateData(
     @SerializedName("nodes") val nodes: ApcStateNodes?,
     @SerializedName("state") val state: ApcStateMode?,
-    @SerializedName("systemInfo") val systemInfo: ApcSystemInfo?
+    @SerializedName("systemInfo") val systemInfo: ApcSystemInfo?,
+    /** Cloud-side time of this state (ISO-8601). A reconnect replays the last state with its old time. */
+    @SerializedName("updatedTimestamp") val updatedTimestamp: String? = null
 )
 
 data class ApcStateNodes(
     @SerializedName("waterTemperatureSensor") val waterTemperatureSensor: ApcTempSensor?,
-    @SerializedName("timer")                  val timer: ApcTimerNode?
+    @SerializedName("timer")                  val timer: ApcTimerNode?,
+    @SerializedName("lowWater")               val lowWater: ApcLowWater? = null
+)
+
+data class ApcLowWater(
+    @SerializedName("warning") val warning: Boolean?,
+    @SerializedName("empty")   val empty: Boolean?
 )
 
 data class ApcTempSensor(
@@ -108,11 +116,13 @@ data class ApcTempValue(
 
 data class ApcStateMode(
     @SerializedName("mode")            val mode: String?,            // "cook" | "idle"
-    @SerializedName("temperatureUnit") val temperatureUnit: String?  // "C" | "F"
+    @SerializedName("temperatureUnit") val temperatureUnit: String?, // "C" | "F"
+    @SerializedName("resumeAfterPowerInterruption") val resumeAfterPowerInterruption: Boolean? = null
 )
 
 data class ApcSystemInfo(
-    @SerializedName("online") val online: Boolean?
+    @SerializedName("online") val online: Boolean?,
+    @SerializedName("triacsFailed") val triacsFailed: Boolean? = null
 )
 
 data class ApcTimerNode(

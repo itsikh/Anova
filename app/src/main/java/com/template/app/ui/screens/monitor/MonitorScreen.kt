@@ -46,6 +46,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -149,6 +151,7 @@ fun MonitorScreen(
     var showTempEditDialog     by remember { mutableStateOf(false) }
     var showTimerEditDialog    by remember { mutableStateOf(false) }
     var showDisconnectConfirm  by remember { mutableStateOf(false) }
+    val guardActive = vm.guardStatus.collectAsState().value.active
     var showPresetsSheet       by remember { mutableStateOf(false) }
     var showSetDialog          by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -251,6 +254,13 @@ fun MonitorScreen(
             ) {
             // Status + device name
             DarkStatusRow(state.connectionState, state.status, active, state.deviceName, state.deviceOnline)
+            val guardStatus by vm.guardStatus.collectAsState()
+            CookGuardStrip(
+                status = guardStatus,
+                useCelsius = useCelsius,
+                onAcknowledge = { vm.acknowledgeGuard() },
+                onResume = { vm.resumeGuardedCook() }
+            )
 
             Spacer(Modifier.height(2.dp))
 
@@ -376,8 +386,9 @@ fun MonitorScreen(
                 ActionButton(
                     connectionState = state.connectionState,
                     onConnect = ::onConnectClicked,
-                    // Cancelling an attempt in progress is harmless — no confirmation needed.
-                    onCancel = { vm.disconnect() },
+                    // Cancelling an attempt is harmless — unless a cook is being guarded: that
+                    // turns its protection off, so it's confirmed like a disconnect.
+                    onCancel = { if (guardActive) showDisconnectConfirm = true else vm.disconnect() },
                     onDisconnect = { showDisconnectConfirm = true }
                 )
             }
@@ -559,7 +570,12 @@ fun MonitorScreen(
         AlertDialog(
             onDismissRequest = { showDisconnectConfirm = false },
             title = { Text("Disconnect") },
-            text = { Text("Disconnect from the device?") },
+            text = {
+                Text(if (guardActive)
+                    "Your cook is being guarded. Disconnecting turns off its protection and alarms — " +
+                        "the cook itself keeps running on the cooker."
+                else "Disconnect from the device?")
+            },
             confirmButton = {
                 TextButton(onClick = {
                     showDisconnectConfirm = false
@@ -1047,6 +1063,68 @@ private fun ActionButton(
 }
 
 // ── Sign-in banner ────────────────────────────────────────────────────────────
+
+/**
+ * Cook guard summary: one quiet line while all is well, a red card with the problem and
+ * Acknowledge / Resume while an alarm is active.
+ */
+@Composable
+private fun CookGuardStrip(
+    status: com.template.app.anova.CookGuard.Status,
+    useCelsius: Boolean,
+    onAcknowledge: () -> Unit,
+    onResume: () -> Unit
+) {
+    val session = status.session
+    if (session == null && status.alarms.isEmpty()) return
+    val line = if (useCelsius) "%.1f°C".format(status.safeLineC) else "%.1f°F".format(Temperatures.cToF(status.safeLineC))
+    val x = session?.exposure
+    val below = x?.belowMs ?: 0L
+    val unknown = x?.unknownMs ?: 0L
+    val exposureText = buildString {
+        append("below $line: ${com.template.app.anova.GuardRules.formatDuration(below)}")
+        if (unknown >= 60_000L) append(" · no data: ${com.template.app.anova.GuardRules.formatDuration(unknown)}")
+    }
+    if (status.alarms.isEmpty()) {
+        Text(
+            "Cook guard on · $exposureText",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (below >= 60_000L) MaterialTheme.colorScheme.error else DC_TextDim,
+            modifier = Modifier.padding(top = 2.dp)
+        )
+        return
+    }
+    val titles = status.alarms.joinToString(" · ") {
+        when (it) {
+            com.template.app.anova.CookGuard.Alarm.STOPPED         -> "Cook stopped"
+            com.template.app.anova.CookGuard.Alarm.COOKER_OFFLINE  -> "Cooker offline"
+            com.template.app.anova.CookGuard.Alarm.CONNECTION_LOST -> "No connection"
+            com.template.app.anova.CookGuard.Alarm.NO_READINGS     -> "No readings"
+            com.template.app.anova.CookGuard.Alarm.LOW_TEMP        -> "Water below $line"
+            com.template.app.anova.CookGuard.Alarm.LOW_WATER       -> "Water level low"
+            com.template.app.anova.CookGuard.Alarm.HEATER_FAULT    -> "Heater fault"
+        }
+    }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(titles, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onErrorContainer)
+            Text(exposureText.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (status.ringing.isNotEmpty()) {
+                    Button(onClick = onAcknowledge) { Text("Acknowledge") }
+                }
+                if (com.template.app.anova.CookGuard.Alarm.STOPPED in status.alarms) {
+                    OutlinedButton(onClick = onResume) { Text("Resume cook") }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun SignInBanner(

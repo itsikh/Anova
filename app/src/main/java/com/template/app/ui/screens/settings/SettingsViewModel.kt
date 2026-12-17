@@ -302,6 +302,19 @@ class SettingsViewModel @Inject constructor(
         anovaSettings.setReconnectIntervalsMin(AnovaSettings.parseReconnectIntervals(csv))
     }
 
+    // ── Cook guard ────────────────────────────────────────────────────────────
+
+    val guardAutoResume: StateFlow<Boolean> = anovaSettings.guardAutoResume
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    fun setGuardAutoResume(on: Boolean) = viewModelScope.launch { anovaSettings.setGuardAutoResume(on) }
+    /** Food-safety line, °C. */
+    val guardSafeTempC: StateFlow<Float> = anovaSettings.guardSafeTempC
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AnovaSettings.DEFAULT_GUARD_SAFE_TEMP_C)
+    fun setGuardSafeTempC(c: Float) = viewModelScope.launch { anovaSettings.setGuardSafeTempC(c.coerceIn(40f, 70f)) }
+    /** Play a short alarm exactly like a real one (pre-night check). */
+    fun testAlarm() = alertManager.postTestAlarm()
+    fun alarmVolumeOk(): Boolean = alertManager.alarmVolumeOk()
+
     /** How often, and how many times, a scheduled command retries an unreachable cooker. */
     val schedulerRetryMs: StateFlow<Long> = anovaSettings.schedulerRetryMs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AnovaSettings.DEFAULT_SCHEDULER_RETRY_MS)

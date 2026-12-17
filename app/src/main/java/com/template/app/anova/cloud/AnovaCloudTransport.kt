@@ -148,6 +148,16 @@ class AnovaCloudTransport @Inject constructor(
     @Volatile private var watchdogJob: Job? = null
     private val socketLock = Any()
 
+    private val _outage = MutableStateFlow(false)
+    /** The quick reconnect attempts all failed; still retrying (slowly) in the background. */
+    val outage: StateFlow<Boolean> = _outage.asStateFlow()
+    /** Delay between attempts once in an outage (shorter while a cook is being guarded). */
+    @Volatile var persistentRetryMs: () -> Long = { 5 * 60_000L }
+    /** True while a cook is being guarded: an empty device list then means "cooker off", not "no cooker". */
+    @Volatile var keepTryingWithoutDevices: () -> Boolean = { false }
+    /** Connected at least once since the user asked to connect. */
+    @Volatile private var everConnected = false
+
     /** True while a running cook is being changed by re-sending START (state is held steady). */
     val restartInProgress: Boolean get() = System.currentTimeMillis() < restartGuardUntil
     @Volatile private var connectionTimeoutJob: Job? = null
@@ -305,6 +315,8 @@ class AnovaCloudTransport @Inject constructor(
 
     override fun disconnect() {
         wanted = false
+        everConnected = false
+        _outage.value = false
         unregisterNetworkCallback()
         connectJob?.cancel()
         connectJob = null
@@ -367,26 +379,39 @@ class AnovaCloudTransport @Inject constructor(
             if (immediateFirstAttempt) schedule.add(0, 500L)
             AppLogger.i(TAG, "Reconnect schedule (s): ${schedule.joinToString(",") { (it / 1000).toString() }}")
 
-            for ((i, delayMs) in schedule.withIndex()) {
-                AppLogger.i(TAG, "Reconnect attempt ${i + 1}/${schedule.size} in ${delayMs / 1000}s…")
+            var attempt = 0
+            // The configured schedule first (silent), then — never giving up while the user
+            // wants to be connected — every [persistentRetryMs], flagged as an outage so the
+            // user is alerted. Giving up used to end monitoring for good after ~10 minutes.
+            while (isActive && wanted) {
+                val delayMs = if (attempt < schedule.size) schedule[attempt] else {
+                    if (!_outage.value) {
+                        AppLogger.e(TAG, "All ${schedule.size} reconnect attempts failed — alerting, and still trying")
+                        if (_lastError.value == null) _lastError.value = "Lost connection to Anova cloud."
+                        _outage.value = true
+                    }
+                    persistentRetryMs()
+                }
+                attempt++
+                AppLogger.i(TAG, "Reconnect attempt $attempt in ${delayMs / 1000}s…")
                 // Wait for the backoff delay, but wake early if the network comes back.
                 val seen = networkAvailable.value
                 val woke = withTimeoutOrNull(delayMs) {
                     delay(minOf(delayMs, MIN_NETWORK_WAKE_DELAY_MS))
                     networkAvailable.first { it != seen }
                 }
-                if (woke != null) AppLogger.i(TAG, "Network available — retrying now")
+                if (woke != null) AppLogger.i(TAG, "Woken early (network back, or a guarded cook needs data) — retrying now")
                 if (!isActive || !wanted) return@launch
 
                 when (val c = obtainCredential()) {
                     is Cred.Ok -> openWebSocket(c.token, c.mode)
                     is Cred.Unavailable -> {
-                        AppLogger.w(TAG, "Attempt ${i + 1}: token unavailable — ${c.message}")
+                        AppLogger.w(TAG, "Attempt $attempt: token unavailable — ${c.message}")
                         _lastError.value = c.message
                         continue
                     }
                     is Cred.Dead -> {
-                        // Don't hold the user in "Reconnecting…" for 10 minutes on a dead session.
+                        // Don't hold the user in "Reconnecting…" on a dead session.
                         reconnectJob = null
                         failAuth(c.message)
                         return@launch
@@ -400,7 +425,7 @@ class AnovaCloudTransport @Inject constructor(
                     delay(500L); waited += 500L
                     when {
                         _connectionState.value == ConnectionState.CONNECTED -> {
-                            AppLogger.i(TAG, "Reconnected successfully on attempt ${i + 1}")
+                            AppLogger.i(TAG, "Reconnected successfully on attempt $attempt")
                             return@launch
                         }
                         // Auth failure, "no devices", or user disconnect ended the loop.
@@ -411,9 +436,22 @@ class AnovaCloudTransport @Inject constructor(
                 // Still not connected: drop this socket before the next attempt.
                 closeSocket("Reconnect attempt failed")
             }
-            AppLogger.e(TAG, "All ${schedule.size} reconnect attempts failed — giving up")
-            if (_lastError.value == null) _lastError.value = "Lost connection to Anova cloud."
-            _connectionState.value = ConnectionState.DISCONNECTED
+        }
+    }
+
+    /**
+     * Drop the connection and reconnect now: a stale or silently dead socket, or a retry
+     * waiting out a long delay while a cook needs watching.
+     */
+    fun forceReconnect() {
+        if (!wanted) return
+        if (_connectionState.value == ConnectionState.RECONNECTING && reconnectJob?.isActive == true) {
+            // Only cut the current wait short. Restarting the loop would also restart its
+            // schedule, so a long outage would never be reported as one.
+            networkAvailable.value = networkAvailable.value + 1
+        } else if (_connectionState.value == ConnectionState.CONNECTED) {
+            AppLogger.w(TAG, "Forced reconnect (no fresh data)")
+            reconnectNow()
         }
     }
 
@@ -914,11 +952,21 @@ class AnovaCloudTransport @Inject constructor(
                 if (socketMode == CloudAuthMode.TOKEN) accessToken.markWorking()
             }
             _connectionState.value = ConnectionState.CONNECTED
+            everConnected = true
+            _outage.value = false
             AppLogger.i(TAG, "Connected (${socketMode}) — cookerId=${device.cookerId} name=${device.name}")
         } else if (_connectionState.value != ConnectionState.CONNECTED) {
             // Only meaningful during the handshake. An empty list mid-session is a transient
             // server push and shouldn't tear down a working connection.
             AppLogger.w(TAG, "EVENT_APC_WIFI_LIST had no devices")
+            if (everConnected || keepTryingWithoutDevices()) {
+                // The cooker was here before (or a cook is being guarded): it's most likely
+                // powered off or off Wi-Fi. Keep trying rather than giving up for good.
+                _lastError.value = "Your Anova isn't reachable (powered off or off Wi-Fi?) — still trying."
+                closeSocket("No devices yet")
+                if (reconnectJob?.isActive != true) startReconnectBackoff()
+                return
+            }
             _lastError.value = "No Anova cooker is registered to this account. Add it in the official Anova app first."
             closeSocket("No devices")
             _connectionState.value = ConnectionState.DISCONNECTED
@@ -968,6 +1016,14 @@ class AnovaCloudTransport @Inject constructor(
             timerMinutes = remainingTimerMinutes(),
             status       = status,
             deviceOnline = stateData.systemInfo?.online,
+            health       = com.template.app.anova.CookerHealth(
+                lowWaterWarning = nodes?.lowWater?.warning == true,
+                lowWaterEmpty = nodes?.lowWater?.empty == true,
+                heaterFailed = stateData.systemInfo?.triacsFailed == true,
+                resumesAfterPowerCut = modeState?.resumeAfterPowerInterruption,
+                mode = modeState?.mode
+            ),
+            cloudUpdatedAtMs = stateData.updatedTimestamp?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() },
             observedAtMs = System.currentTimeMillis()
         )
         realState = raw

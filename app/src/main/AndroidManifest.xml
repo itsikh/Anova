@@ -91,6 +91,17 @@
                 <action android:name="com.template.app.ACTION_STOP_COOK" />
                 <action android:name="com.template.app.ACTION_ADD_HOUR" />
                 <action android:name="com.template.app.ACTION_STOP_SOUND" />
+                <action android:name="com.template.app.ACTION_GUARD_ACK" />
+                <action android:name="com.template.app.ACTION_GUARD_RESUME" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Cook guard heartbeat (wakes the app during a cook, even in deep sleep) -->
+        <receiver
+            android:name=".anova.GuardHeartbeatReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.template.app.ACTION_GUARD_HEARTBEAT" />
             </intent-filter>
         </receiver>
 

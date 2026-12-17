@@ -35,16 +35,8 @@ import javax.inject.Singleton
 
 private const val TAG = "AnovaRepo"
 private const val AUTO_WIFI_TIMEOUT_MS = 6_000L
-/** How long the cooker may report itself offline mid-cook before the user is told. */
-private const val COOKER_OFFLINE_ALERT_MS = 90_000L
 /** A start/stop from this app within this window is the user's own, not news to report. */
 private const val OWN_COMMAND_WINDOW_MS = 2 * 60_000L
-/**
- * An unexpected stop is reported only if the cooker is still stopped this long after. A
- * temperature/timer change over the official API restarts the cook, and a brief idle that
- * slips past the transport's guard must not be announced as "Cook stopped".
- */
-private const val STOP_CONFIRM_MS = 30_000L
 
 enum class ActiveTransport { BLUETOOTH, LOCAL_WIFI, CLOUD, NONE }
 
@@ -60,6 +52,7 @@ class AnovaRepository @Inject constructor(
     private val firebaseAuth: AnovaFirebaseAuth,
     val accessToken: AnovaAccessToken,
     private val temperatureAlarms: TemperatureAlarms,
+    private val guard: CookGuard,
     @ApplicationContext private val context: Context
 ) {
     companion object {
@@ -87,14 +80,8 @@ class AnovaRepository @Inject constructor(
     @Volatile private var userStartAtMs = 0L
     /** When this app last changed a cook's temperature/timer (may restart it under the hood). */
     @Volatile private var userChangeAtMs = 0L
-    @Volatile private var stopConfirmJob: Job? = null
-    /** When the running cook's timer is due to end (0 = no timer seen). */
-    @Volatile private var timerEndsAtMs = 0L
     /** Target (in °C) whose "reached" alert was already posted this cook; null = not yet. */
     @Volatile private var targetReachedForC: Float? = null
-    /** Pending "cooker offline" alert (cooker reports offline while cooking). */
-    @Volatile private var cookerOfflineJob: Job? = null
-    @Volatile private var cookerOfflineAlerted = false
     /** Serialises state application: pushes and polls can arrive on different threads. */
     private val stateLock = Any()
     /** Display preference, cached for notifications/widget formatting. */
@@ -111,6 +98,7 @@ class AnovaRepository @Inject constructor(
         observeCloudErrors()
         observeCloudPushes()
         observeAuthExpiry()
+        attachGuard()
         scope.launch { settings.tempUnitCelsius.collect { preferCelsius = it } }
     }
 
@@ -158,7 +146,10 @@ class AnovaRepository @Inject constructor(
     fun disconnect(forget: Boolean = true) {
         connectJob?.cancel()
         connectJob = null
-        if (forget) scope.launch { settings.setAutoReconnectOnBoot(false) }
+        if (forget) {
+            scope.launch { settings.setAutoReconnectOnBoot(false) }
+            guard.onUserDisconnect()   // the user turned monitoring off on purpose
+        }
         stopPolling()
         _activeTransport.value = ActiveTransport.NONE   // first, so late pushes are ignored
         bleTransport.disconnect()
@@ -180,12 +171,7 @@ class AnovaRepository @Inject constructor(
 
     /** Forget per-cook alert bookkeeping (connection gone: the next cook state starts fresh). */
     private fun clearCookTracking() {
-        stopConfirmJob?.cancel()
-        stopConfirmJob = null
-        cookerOfflineJob?.cancel()
-        cookerOfflineJob = null
-        cookerOfflineAlerted = false
-        timerEndsAtMs = 0L
+        targetReachedForC = null
     }
 
     fun setGoogleToken(token: String) = cloudTransport.setGoogleIdToken(token)
@@ -210,6 +196,7 @@ class AnovaRepository @Inject constructor(
         // was enqueued in OkHttp's buffer, not that the device received or acted on it.
         // The real status change arrives via EVENT_APC_STATE push from the cloud.
         userStopAtMs = System.currentTimeMillis()
+        guard.onUserStop()
         return cloudTransport.stopCook()
     }
 
@@ -266,6 +253,43 @@ class AnovaRepository @Inject constructor(
             cloudTransport.setCredentials(email, secureKeyManager.getKey(KEY_CLOUD_PASSWORD) ?: "")
         }
         cloudTransport.connect()
+    }
+
+    // ── Cook guard ────────────────────────────────────────────────────────────
+
+    private fun attachGuard() {
+        val repo = this
+        guard.attach(object : CookGuard.Controller {
+            override val deviceState: StateFlow<AnovaDeviceState> get() = repo.deviceState
+            override val lastCommandError: String? get() = repo.lastCommandError
+            override val userStopAtMs: Long get() = repo.userStopAtMs
+            override val changeInFlight: Boolean
+                get() = cloudTransport.restartInProgress ||
+                    System.currentTimeMillis() - userChangeAtMs < OWN_COMMAND_WINDOW_MS
+            override suspend fun resumeCook(targetC: Float, timerSeconds: Int?, stillWanted: () -> Boolean): Boolean =
+                ensureConnected(timeoutMs = 20_000L) && stillWanted() && startCook(targetC, timerSeconds)
+            override fun forceReconnect() = cloudTransport.forceReconnect()
+            override fun ensureMonitoring() {
+                scope.launch {
+                    if (_deviceState.value.connectionState == ConnectionState.DISCONNECTED &&
+                        settings.autoReconnectOnBoot.first()) {
+                        AppLogger.i(TAG, "Guarded cook but not connected — reconnecting")
+                        connect(remember = false)
+                    }
+                }
+            }
+        })
+        // Retry faster while a cook is being guarded; and an empty device list then means the
+        // cooker is off, not that there's no cooker.
+        cloudTransport.persistentRetryMs = { if (guard.status.value.active) 2 * 60_000L else 5 * 60_000L }
+        cloudTransport.keepTryingWithoutDevices = { guard.status.value.active }
+        scope.launch {
+            cloudTransport.outage.collect { outage ->
+                if (_activeTransport.value == ActiveTransport.CLOUD && outage) {
+                    guard.onConnection(cloudTransport.connectionState.value, true)
+                }
+            }
+        }
     }
 
     // ── Connection helpers ────────────────────────────────────────────────────
@@ -353,15 +377,10 @@ class AnovaRepository @Inject constructor(
             transport.connectionState.collect { state ->
                 if (_activeTransport.value != type) return@collect
                 AppLogger.d(TAG, "$type → $state")
-                // Capture the prior connection state BEFORE overwriting it — the DISCONNECTED
-                // branch needs to know whether we arrived here from RECONNECTING.
-                val prevConnectionState = _deviceState.value.connectionState
                 _deviceState.update { it.copy(connectionState = state) }
                 when (state) {
                     ConnectionState.CONNECTED    -> {
                         _deviceState.update { it.copy(connectionError = null) }
-                        // Back online: an "Anova offline" alert from the last drop is stale.
-                        if (!cookerOfflineAlerted) alertManager.cancel(AnovaAlertManager.NOTIFICATION_ID_OFFLINE)
                         purgeOldHistory()
                         startPolling()
                     }
@@ -375,18 +394,6 @@ class AnovaRepository @Inject constructor(
                     }
                     ConnectionState.DISCONNECTED -> {
                         stopPolling()
-                        // Only fire the offline alert when we reached DISCONNECTED after the
-                        // silent-retry window was exhausted (i.e. we came from RECONNECTING).
-                        // A user-initiated disconnect or a connect-time failure goes
-                        // CONNECTED/CONNECTING → DISCONNECTED and must stay silent.
-                        // An expired sign-in has its own notification (observeAuthExpiry).
-                        // Blocked on credentials: that has its own alert (token rejected / sign-in
-                        // expired) — "offline" would point the user at the wrong problem.
-                        val accountUsable = firebaseAuth.authState.value.status == AuthStatus.SIGNED_IN
-                        val authBlocked = (accessToken.usable() == null &&
-                            firebaseAuth.authState.value.status == AuthStatus.EXPIRED) ||
-                            (accessToken.status.value == AccessTokenStatus.REJECTED && !accountUsable)
-                        val shouldNotify = prevConnectionState == ConnectionState.RECONNECTING && !authBlocked
                         synchronized(stateLock) {
                             _deviceState.update { it.copy(currentTemp = null, targetTemp = null, timerMinutes = null, status = AnovaStatus.UNKNOWN, deviceOnline = null) }
                             prevStatus = AnovaStatus.UNKNOWN
@@ -394,11 +401,12 @@ class AnovaRepository @Inject constructor(
                         }
                         temperatureAlarms.onConnectionLost()
                         alertManager.cancelCookNotification()
-                        if (shouldNotify) checkAlert(settings.alertDeviceOffline) {
-                            alertManager.postEventAlert("Anova offline", "Lost connection to your device after multiple retries.", AnovaAlertManager.NOTIFICATION_ID_OFFLINE)
-                        }
                     }
                     else -> Unit
+                }
+                // The cook guard decides what a lost connection means (alarm during a cook).
+                if (type == ActiveTransport.CLOUD || state == ConnectionState.CONNECTED) {
+                    guard.onConnection(state, cloudTransport.outage.value)
                 }
                 updateWidget()
             }
@@ -528,54 +536,25 @@ class AnovaRepository @Inject constructor(
                 timerMinutes = raw.timerMinutes,
                 status       = raw.status,
                 deviceOnline = raw.deviceOnline,
+                health       = raw.health,
+                cloudUpdatedAtMs = raw.cloudUpdatedAtMs,
                 lastUpdated  = raw.observedAtMs
             )
         }
         try {
-            temperatureAlarms.onState(_deviceState.value)
+            // While a cook is guarded — including after it stopped unexpectedly, or while it is
+            // stopped and not yet confirmed — keep the low-temperature alarm armed: that's
+            // exactly when the water cools.
+            temperatureAlarms.onState(_deviceState.value,
+                cookExpected = raw.status == AnovaStatus.RUNNING || guard.status.value.active)
         } catch (e: Exception) {
             AppLogger.e(TAG, "Alarm evaluation error: ${e.message}")
         }
         checkAlerts(prev, raw)
-        trackCookerOnline(raw)
+        guard.onState(_deviceState.value)
         maybeLogHistory(raw)
         updateCookNotification(raw)
         updateWidget()
-    }
-
-    /**
-     * The cloud socket can be fine while the cooker itself has dropped off Wi-Fi (it reports
-     * `online: false`). Brief blips are normal; tell the user if it lasts mid-cook.
-     */
-    private fun trackCookerOnline(raw: AnovaRawState) {
-        when (raw.deviceOnline) {
-            false -> if (raw.status == AnovaStatus.RUNNING && cookerOfflineJob == null && !cookerOfflineAlerted) {
-                cookerOfflineJob = scope.launch {
-                    delay(COOKER_OFFLINE_ALERT_MS)
-                    val s = _deviceState.value
-                    if (s.deviceOnline == false && s.connectionState == ConnectionState.CONNECTED) {
-                        cookerOfflineAlerted = true
-                        checkAlert(settings.alertDeviceOffline) {
-                            alertManager.postEventAlert(
-                                "Cooker offline",
-                                "Your Anova has stopped reporting to the Anova cloud — check its power and Wi-Fi.",
-                                AnovaAlertManager.NOTIFICATION_ID_OFFLINE
-                            )
-                        }
-                    }
-                    cookerOfflineJob = null
-                }
-            }
-            true -> {
-                cookerOfflineJob?.cancel()
-                cookerOfflineJob = null
-                if (cookerOfflineAlerted) {
-                    cookerOfflineAlerted = false
-                    alertManager.cancel(AnovaAlertManager.NOTIFICATION_ID_OFFLINE)
-                }
-            }
-            null -> Unit
-        }
     }
 
     private fun updateWidget() {
@@ -601,63 +580,20 @@ class AnovaRepository @Inject constructor(
     private fun checkAlerts(prev: AnovaDeviceState, raw: AnovaRawState) {
         raw.currentTemp ?: return
         val now = System.currentTimeMillis()
-        // A stop still waiting to be confirmed: if it's running again, that stop was a blip.
-        val resumedFromBlip = stopConfirmJob?.isActive == true
+        // A cook was being guarded: a RUNNING state now is that cook continuing (a blip, a
+        // resume), not news. Stops, finishes, offline and lost-connection alarms are the
+        // cook guard's job (see CookGuard).
+        val guardedCook = guard.status.value.active
 
         // Min/max threshold alarms are handled by TemperatureAlarms. Here: event alerts.
 
-        // Remember when the timer is due to end, so "finished" doesn't depend on catching the
-        // last minute in a push (pushes can be minutes apart).
-        if (raw.status == AnovaStatus.RUNNING) {
-            val min = raw.timerMinutes
-            // The minutes are current as of now (the cloud's poll ticks them down from an
-            // older push), so count from now — not from when the push arrived.
-            timerEndsAtMs = if (min != null && min > 0) now + min * 60_000L else 0L
-        }
-
-        // Cook ended: was running, now stopped.
         if (prev.status == AnovaStatus.RUNNING && raw.status == AnovaStatus.STOPPED) {
-            val stoppedByUs = now - userStopAtMs < OWN_COMMAND_WINDOW_MS
-            val timerRanOut = timerEndsAtMs != 0L && now >= timerEndsAtMs - 2 * 60_000L ||
-                (prev.timerMinutes ?: Int.MAX_VALUE) <= 1
-            // A change from this app may be restarting the cook right now (official API).
-            val changeInFlight = cloudTransport.restartInProgress || now - userChangeAtMs < OWN_COMMAND_WINDOW_MS
-            when {
-                // Our own Stop: the user knows. Checked first — a Stop near the timer's end
-                // is still a stop, not "finished".
-                stoppedByUs -> Unit
-                timerRanOut && !changeInFlight -> checkAlert(settings.alertCookFinished) {
-                    alertManager.postEventAlert("Cook finished", "The timer has run out — your Anova cook is done.", AnovaAlertManager.NOTIFICATION_ID_COOK_DONE)
-                }
-                // Stopped from the cooker itself or another app (or idle while a change is
-                // applied): announce it only once it's clearly real, not a blip.
-                else -> {
-                    val (title, text) = if (timerRanOut) "Cook finished" to "The timer has run out — your Anova cook is done."
-                                        else "Cook stopped" to "Your Anova cook was stopped."
-                    stopConfirmJob?.cancel()
-                    stopConfirmJob = scope.launch {
-                        delay(STOP_CONFIRM_MS)
-                        val st = _deviceState.value
-                        if (st.status == AnovaStatus.STOPPED && st.connectionState == ConnectionState.CONNECTED) {
-                            checkAlert(settings.alertCookFinished) {
-                                alertManager.postEventAlert(title, text, AnovaAlertManager.NOTIFICATION_ID_COOK_DONE)
-                            }
-                        } else {
-                            AppLogger.i(TAG, "Cook was idle only briefly (${st.status}) — no stop alert")
-                        }
-                    }
-                }
-            }
             alertManager.cancelCookNotification()
-            timerEndsAtMs = 0L
             targetReachedForC = null
-            cookerOfflineJob?.cancel()
-            cookerOfflineJob = null
         }
 
         // A new cook: earlier "finished"/"target reached" alerts are about the last one.
         if (prev.status != AnovaStatus.RUNNING && raw.status == AnovaStatus.RUNNING) {
-            stopConfirmJob?.cancel()   // the "stop" was a blip — it's running again
             alertManager.cancel(AnovaAlertManager.NOTIFICATION_ID_COOK_DONE)
             alertManager.cancel(AnovaAlertManager.NOTIFICATION_ID_TEMP_TARGET)
             targetReachedForC = null
@@ -669,7 +605,7 @@ class AnovaRepository @Inject constructor(
         // Starts from this app (button, preset, schedule) are not news.
         if (prev.status != AnovaStatus.RUNNING && raw.status == AnovaStatus.RUNNING && prevStatus == AnovaStatus.STOPPED &&
             now - userStartAtMs > OWN_COMMAND_WINDOW_MS && now - userChangeAtMs > OWN_COMMAND_WINDOW_MS &&
-            !resumedFromBlip) {
+            !guardedCook) {
             checkAlert(settings.alertCookStarted) {
                 alertManager.postEventAlert("Cook started", "Your Anova device started a cook.", AnovaAlertManager.NOTIFICATION_ID_COOK_START)
             }

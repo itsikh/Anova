@@ -30,12 +30,29 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
     @Inject lateinit var repository: AnovaRepository
     @Inject lateinit var alertManager: AnovaAlertManager
+    @Inject lateinit var guard: com.template.app.anova.CookGuard
 
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
-        if (action == AnovaAlertManager.ACTION_STOP_SOUND) {
-            alertManager.stopAlertSound()
-            return
+        when (action) {
+            AnovaAlertManager.ACTION_STOP_SOUND -> { alertManager.stopAlertSound(); return }
+            AnovaAlertManager.ACTION_GUARD_ACK, AnovaAlertManager.ACTION_GUARD_RESUME -> {
+                // The process may have just been started for this tap: wait (bounded) until the
+                // guard has handled it, so it isn't lost when the broadcast ends.
+                alertManager.stopAlertSound()
+                val alarm = intent.getStringExtra(com.template.app.anova.CookGuard.EXTRA_ALARM)
+                    ?.let { n -> com.template.app.anova.CookGuard.Alarm.entries.firstOrNull { it.name == n } }
+                val pending = goAsync()
+                workScope.launch {
+                    try {
+                        if (action == AnovaAlertManager.ACTION_GUARD_ACK) guard.acknowledgeAndWait(alarm)
+                        else guard.resumeNowAndWait()
+                    } finally {
+                        pending.finish()
+                    }
+                }
+                return
+            }
         }
         if (action != AnovaAlertManager.ACTION_STOP_COOK && action != AnovaAlertManager.ACTION_ADD_HOUR) return
         val pending = goAsync()

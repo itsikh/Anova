@@ -111,7 +111,9 @@ class AnovaWifiTransport @Inject constructor(
                 statusStr?.contains("stopped", ignoreCase = true) == true -> AnovaStatus.STOPPED
                 else -> AnovaStatus.UNKNOWN
             }
-            AnovaRawState(currentTemp = temp, unit = unit, timerMinutes = timer, status = status)
+            // Optional: older firmware may not answer — the rest of the reading still counts.
+            val setTemp = sendCommand(AnovaProtocol.CMD_READ_SET_TEMP)?.trim()?.toFloatOrNull()
+            AnovaRawState(currentTemp = temp, targetTemp = setTemp, unit = unit, timerMinutes = timer, status = status)
         } catch (e: Exception) {
             AppLogger.e(TAG, "Poll failed: ${e.message} — disconnecting")
             disconnect()

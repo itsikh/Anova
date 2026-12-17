@@ -47,8 +47,14 @@ class AnovaViewModel @Inject constructor(
     private val secureKeyManager: SecureKeyManager,
     private val alertManager: AnovaAlertManager,
     private val firebaseAuth: AnovaFirebaseAuth,
-    private val alarms: TemperatureAlarms
+    private val alarms: TemperatureAlarms,
+    private val guard: com.template.app.anova.CookGuard
 ) : ViewModel() {
+
+    /** Cook guard: is a cook being protected, and which alarms are active. */
+    val guardStatus: StateFlow<com.template.app.anova.CookGuard.Status> = guard.status
+    fun acknowledgeGuard() = guard.acknowledge()
+    fun resumeGuardedCook() = guard.resumeNow()
 
     val deviceState: StateFlow<AnovaDeviceState> = repository.deviceState
     val activeTransport: StateFlow<ActiveTransport> = repository.activeTransport

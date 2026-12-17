@@ -21,3 +21,7 @@
 # Required for Gson generic TypeToken usage with R8 3.0+
 -keep,allowobfuscation,allowshrinking class com.google.gson.reflect.TypeToken
 -keep,allowobfuscation,allowshrinking class * extends com.google.gson.reflect.TypeToken
+
+# Cook guard state is persisted as JSON (survives app updates mid-cook): keep names stable.
+-keep class com.template.app.anova.CookGuard$Session { *; }
+-keep class com.template.app.anova.GuardRules$Exposure { *; }

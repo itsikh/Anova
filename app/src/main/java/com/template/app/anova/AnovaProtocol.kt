@@ -24,6 +24,8 @@ object AnovaProtocol {
     const val CMD_READ_TEMP = "read temp"
     const val CMD_READ_UNIT = "read unit"
     const val CMD_READ_TIMER = "read timer"
+    /** The setpoint (needed for cook protection in local modes). */
+    const val CMD_READ_SET_TEMP = "read set temp"
     const val CMD_STATUS = "status"
     const val CMD_TERMINATOR = "\r"
 

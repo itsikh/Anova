@@ -9,6 +9,7 @@ import android.media.AudioAttributes
 import android.media.Ringtone
 import android.media.RingtoneManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -36,6 +37,7 @@ class AnovaAlertManager @Inject constructor(
     /** Cached sound URI from user settings. Updated via a background collector. */
     @Volatile private var cachedSoundUri: String? = null
     @Volatile private var activeRingtone: Ringtone? = null
+    @Volatile private var soundStopJob: kotlinx.coroutines.Job? = null
     /** Vibration preference — picks which of the two alert-channel variants is used. */
     @Volatile private var vibrate = true
 
@@ -56,6 +58,9 @@ class AnovaAlertManager @Inject constructor(
         const val NOTIFICATION_ID_COOK_START  = 1008
         const val NOTIFICATION_ID_AUTH        = 1009
         const val NOTIFICATION_ID_ACTION_FAIL = 1010
+        /** Cook-guard info ("resumed", "back online"). Guard alarms use 1020–1029. */
+        const val NOTIFICATION_ID_GUARD_INFO  = 1011
+        const val NOTIFICATION_ID_TEST_ALARM  = 1012
         /** Schedule failures use this base + (schedule id % 1000) so several don't overwrite each other. */
         const val NOTIFICATION_ID_SCHED_FAIL_BASE = 2000
         private const val STOP_SOUND_REQUEST = 3000
@@ -66,6 +71,11 @@ class AnovaAlertManager @Inject constructor(
         const val ACTION_ADD_HOUR   = "com.template.app.ACTION_ADD_HOUR"
         /** Sent when an alert is swiped away: stop its sound. */
         const val ACTION_STOP_SOUND = "com.template.app.ACTION_STOP_SOUND"
+        /** Cook-guard alarm buttons. */
+        const val ACTION_GUARD_ACK    = "com.template.app.ACTION_GUARD_ACK"
+        const val ACTION_GUARD_RESUME = "com.template.app.ACTION_GUARD_RESUME"
+        /** A critical alarm's sound loops this long per ring (then repeats with the alarm). */
+        private const val CRITICAL_SOUND_MS = 60_000L
 
         /**
          * AudioAttributes used when playing alert sounds directly via RingtoneManager.
@@ -82,7 +92,7 @@ class AnovaAlertManager @Inject constructor(
      * Plays the user's chosen alert sound via RingtoneManager on STREAM_ALARM,
      * which bypasses silent mode, DND, and mute on all Android OEMs.
      */
-    private fun playAlertSound(channelId: String) {
+    private fun playAlertSound(channelId: String, loopForMs: Long = 0L) {
         // The sound bypasses the notification system, so honour its switches here: if the
         // user turned off notifications, or this kind of alert, it must stay silent too.
         if (!canAlertOn(channelId)) {
@@ -93,8 +103,16 @@ class AnovaAlertManager @Inject constructor(
         val uri = cachedSoundUri?.let { Uri.parse(it) } ?: Settings.System.DEFAULT_ALARM_ALERT_URI
         val ringtone = RingtoneManager.getRingtone(context, uri) ?: return
         ringtone.audioAttributes = ALARM_AUDIO
+        if (loopForMs > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) ringtone.isLooping = true
         activeRingtone = ringtone
         ringtone.play()
+        if (loopForMs > 0) {
+            soundStopJob?.cancel()
+            soundStopJob = scope.launch {
+                kotlinx.coroutines.delay(loopForMs)
+                if (activeRingtone === ringtone) stopAlertSound()
+            }
+        }
     }
 
     /** True if notifications are allowed for the app and [channelId] is not turned off. */
@@ -106,6 +124,7 @@ class AnovaAlertManager @Inject constructor(
 
     /** Stop an alarm sound that is still playing (alarm tones can run for a long time). */
     fun stopAlertSound() {
+        soundStopJob?.cancel()
         activeRingtone?.stop()
         activeRingtone = null
     }
@@ -116,9 +135,11 @@ class AnovaAlertManager @Inject constructor(
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     )
 
-    private fun broadcastIntent(action: String, id: Int): PendingIntent = PendingIntent.getBroadcast(
+    private fun broadcastIntent(action: String, id: Int, alarmName: String? = null): PendingIntent = PendingIntent.getBroadcast(
         context, id,
-        Intent(action).setPackage(context.packageName),
+        Intent(action).setPackage(context.packageName).apply {
+            if (alarmName != null) putExtra(com.template.app.anova.CookGuard.EXTRA_ALARM, alarmName)
+        },
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     )
 
@@ -189,6 +210,52 @@ class AnovaAlertManager @Inject constructor(
     }
 
     fun cancel(notificationId: Int) = nm.cancel(notificationId)
+
+    // ── Cook-guard critical alarms ────────────────────────────────────────────
+
+    /**
+     * A cook-protection alarm: alarm channel (through Silent/DND), sound looping for up to a
+     * minute, an Acknowledge button (and Resume for a stopped cook). Swiping it away only
+     * stops the sound — it rings again until acknowledged. [silent] updates the text only.
+     */
+    fun postCriticalAlarm(notificationId: Int, title: String, message: String, withResume: Boolean, silent: Boolean, alarmName: String) {
+        val channel = alarmChannelId()
+        val b = NotificationCompat.Builder(context, channel)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setContentIntent(tapIntent(notificationId))
+            .setDeleteIntent(broadcastIntent(ACTION_STOP_SOUND, STOP_SOUND_REQUEST))
+            .setOnlyAlertOnce(silent)
+            .addAction(0, "Acknowledge", broadcastIntent(ACTION_GUARD_ACK, notificationId + 100, alarmName))
+        if (withResume) b.addAction(0, "Resume cook", broadcastIntent(ACTION_GUARD_RESUME, notificationId + 200, alarmName))
+        nm.notify(notificationId, b.build())
+        if (!silent) playAlertSound(channel, loopForMs = CRITICAL_SOUND_MS)
+    }
+
+    /** Pre-night check: a short alarm exactly like a real one, to confirm it can be heard. */
+    fun postTestAlarm() {
+        val channel = alarmChannelId()
+        nm.notify(NOTIFICATION_ID_TEST_ALARM, NotificationCompat.Builder(context, channel)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Test alarm")
+            .setContentText("This is how a cook alarm sounds. It stops by itself in 5 seconds.")
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setDeleteIntent(broadcastIntent(ACTION_STOP_SOUND, STOP_SOUND_REQUEST))
+            .setAutoCancel(true)
+            .build())
+        playAlertSound(channel, loopForMs = 5_000L)
+    }
+
+    /** True if alarms can be heard: alarm volume above zero. */
+    fun alarmVolumeOk(): Boolean {
+        val am = context.getSystemService(android.media.AudioManager::class.java) ?: return true
+        return am.getStreamVolume(android.media.AudioManager.STREAM_ALARM) > 0
+    }
 
     fun cancelTempAlerts() {
         nm.cancel(NOTIFICATION_ID_TEMP_MIN)

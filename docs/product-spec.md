@@ -85,11 +85,34 @@ See `docs/anova-cloud-connection.md` → "Official API first".
 | Scheduled command failed | On |
 | Cook started (detected remotely) | Off |
 
+#### Cook guard (overnight protection)
+While a cook runs — and after it stops unexpectedly — the cook guard watches for failure. Each of these is a **critical alarm**: alarm channel (through Silent/DND), sound looping up to 1 min, repeated every 2 min until **Acknowledge** (swiping only stops the sound):
+
+| Alarm | Fires when |
+|---|---|
+| Cook stopped | Not cooking (idle or any other cooker mode) for 30 s, not stopped from this app, timer not at its end — judged by when the stop was first seen (longer grace while an app change may be restarting the cook). Has a **Resume cook** button; the alarm names unusual cooker modes |
+| Cooker offline | The cloud reports the cooker offline for 90 s (measured on the clock, even if no further update arrives) |
+| Lost connection | Not connected and no fresh reading for 10 min, whatever the cause (cloud, network, sign-in, local link) |
+| No readings | Connected but no fresh reading for 15 min (updates normally arrive every ~20 s; longest gap seen ~2 min) — also forces a reconnect. A reading is fresh only if the cloud's own `updatedTimestamp` advanced (a reconnect replays the last state); only fresh data clears it, and it and *Lost connection* are treated as one outage (no double ring, no false "restored") |
+| Water low | Below the food-safety line (default 54.5 °C; 5° under target for cooks set below it) for 2 min, once the water had reached the target |
+| Water level low / Heater fault | The cooker's own `lowWater` and `triacsFailed` flags |
+
+- The app **never gives up reconnecting** while you want to be connected: after the quick attempts it keeps trying every 2 min during a cook (5 min otherwise), and an empty device list mid-session (cooker powered off) is retried rather than treated as "no cooker"
+- **Time below the safe line** is tracked from real readings (gaps over 15 min count as "no data", not guessed) and shown on the main screen and in alerts
+- **Auto-resume** (Settings → Cook Guard, off by default): a cook that stopped unexpectedly is restarted at the same target with the time left to its planned end — at once if the cooker had just been offline or restarting (power cut), otherwise only after the alarm has rung 5 min unanswered, so a stop pressed on the cooker can be acknowledged first. Up to 3 automatic attempts per cook, waiting while the cooker is unreachable; acknowledging, stopping from the app or disconnecting cancels a pending restart
+- The low-temperature threshold alarm is **on by default** and stays armed after an unexpected stop
+- "Finished" means the timer had ended and the cook wasn't seen running more than 10 min past the end (a cooker holding temperature past its timer that then stops is an unexpected stop)
+- Auto-resume doesn't run while the cooker reports low water or a fault (restarting into an empty bath is no fix), and a fault isn't taken as power-cut evidence
+- Cancelling a reconnect while a cook is guarded asks for confirmation, like Disconnect, and says protection will be off
+- Local Wi-Fi / Bluetooth: the setpoint is read with `read set temp`, so cooks are guarded there too (not verified on hardware)
+- Each alarm is acknowledged on its own (it rings again if the problem clears and comes back). Acknowledging "Cook stopped" ends the guard for that cook; a stop from this app, the timer ending, or Disconnect end it silently ("Cook finished" is posted when the timer ends)
+- Every deadline is measured on the clock from saved times (last fresh reading, offline since, idle since) and re-checked on every update and wake-up, so deep sleep can't postpone an alarm. The guarded cook — including acknowledged alarms — is saved, so protection survives the app being killed (unacknowledged alarms ring again after a restart; connection alarms wait 1 min for the reconnect). A system alarm wakes the app every ~5 min during a cook; when a deadline falls sooner (a stop to confirm, the cooker offline, data going stale, water below the line, an alarm repeat) it is set as an alarm-clock alarm for that moment — the kind Android delivers on time in deep sleep (it briefly shows the alarm icon). Each wake-up nudges a stalled reconnect and re-arms the next one, even if a check fails; the monitoring service stays running while a cook is guarded; the CPU is kept awake only while an alarm is ringing or briefly while reconnecting
+- Settings → Background & Battery checks battery, notifications, background restriction, *Alarms & reminders* and alarm volume, with a **Test alarm** button
+
 #### When each event alert fires
 - **Cook finished** — the cook went idle within ~2 min of its timer's end (the end time is tracked continuously, so infrequent pushes don't matter); if a change from this app was just made, it's confirmed 30 s later first
-- **Cook stopped** — went idle early, not by this app, and still idle 30 s later (a brief idle while a temperature/timer change restarts the cook over the official API is never announced). A Stop from this app (button, notification, schedule) never alerts
+- **Cook stopped / offline / lost connection** during a cook — critical alarms, see *Cook guard* above. Without a cook running, a lost connection is a single "Anova offline" notice
 - **Target reached** — once per cook and target; water hovering around the setpoint doesn't re-alert, and a cook already at temperature when first seen (e.g. after a reconnect) doesn't alert
-- **Device offline** — the connection is still down after all silent retries, *or* the cooker itself reports offline (no power / Wi-Fi) for 90 s during a cook; cleared automatically when it's back
 - **Cook started** — only starts not made by this app (button, preset, schedule, or a temperature/timer change)
 - **Access token rejected** — once per token (an hourly re-try of the same token doesn't re-alert); "sign-in expired" only when no working token
 - Stale alerts are removed when no longer true (e.g. "finished"/"target reached" when a new cook starts, "offline" on reconnect)
