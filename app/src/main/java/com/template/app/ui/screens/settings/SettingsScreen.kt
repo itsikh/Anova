@@ -896,37 +896,66 @@ private fun AlertToggleRow(label: String, checked: Boolean, onToggle: (Boolean) 
 
 /**
  * Checklist card guiding the user through OS-level settings required to keep
- * the app running reliably in the background during an active cook.
+ * the app running reliably in the background during an active cook. Every row reflects the
+ * phone's actual state, re-checked each time the user comes back from system settings.
  */
 @Composable
 private fun BackgroundRunningCard() {
     val context = LocalContext.current
     val pm = context.getSystemService(android.os.PowerManager::class.java)
+    val am = context.getSystemService(android.app.ActivityManager::class.java)
 
-    // Re-evaluate each time the card enters composition (e.g. returning from Settings).
-    var batteryExempt by remember { mutableStateOf(pm.isIgnoringBatteryOptimizations(context.packageName)) }
+    fun batteryExemptNow() = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+    // Notifications can be off with the permission granted (app or system toggle), so ask
+    // the notification manager, not just the permission.
+    fun notificationsOnNow() = androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
+    // "Restricted" battery (Samsung: Settings → Apps → Anova → Battery) blocks background work
+    // even when the app is otherwise exempt.
+    fun backgroundRestrictedNow() = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P &&
+        am?.isBackgroundRestricted == true
 
-    // Check notification permission
-    val notifGranted = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-        androidx.core.content.ContextCompat.checkSelfPermission(
-            context, android.Manifest.permission.POST_NOTIFICATIONS
-        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-    } else true
+    var batteryExempt by remember { mutableStateOf(batteryExemptNow()) }
+    var notificationsOn by remember { mutableStateOf(notificationsOnNow()) }
+    var backgroundRestricted by remember { mutableStateOf(backgroundRestrictedNow()) }
+
+    // Re-check whenever the screen resumes — i.e. after returning from system settings.
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                batteryExempt = batteryExemptNow()
+                notificationsOn = notificationsOnNow()
+                backgroundRestricted = backgroundRestrictedNow()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
+    val openAppDetails = {
+        context.startActivity(
+            Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = android.net.Uri.parse("package:${context.packageName}")
+            }
+        )
+    }
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
             Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            val allGood = batteryExempt && notificationsOn && !backgroundRestricted
             Text(
-                "For the app to stay active and send alerts while you sleep, complete the checklist below.",
+                if (allGood) "All set — the app can stay active and send alerts while you sleep."
+                else "For the app to stay active and send alerts while you sleep, complete the checklist below.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
             HorizontalDivider()
 
-            // 1. Battery Optimization
+            // 1. Battery optimization
             BackgroundCheckRow(
                 label = "Battery optimization disabled",
                 description = if (batteryExempt) "App is exempt — won't be killed in the background"
@@ -939,8 +968,6 @@ private fun BackgroundRunningCard() {
                             data = android.net.Uri.parse("package:${context.packageName}")
                         }
                     )
-                    // Re-check after returning (user may have granted or denied)
-                    batteryExempt = pm.isIgnoringBatteryOptimizations(context.packageName)
                 }
             )
 
@@ -949,10 +976,10 @@ private fun BackgroundRunningCard() {
             // 2. Notifications
             BackgroundCheckRow(
                 label = "Notifications allowed",
-                description = if (notifGranted) "Alerts will appear even when the app is in the background"
-                              else "Grant permission so alerts can reach you",
-                checked = notifGranted,
-                buttonLabel = if (notifGranted) null else "Fix",
+                description = if (notificationsOn) "Alerts will appear even when the app is in the background"
+                              else "Turn notifications on so alerts can reach you",
+                checked = notificationsOn,
+                buttonLabel = if (notificationsOn) null else "Fix",
                 onButtonClick = {
                     context.startActivity(
                         Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
@@ -964,19 +991,23 @@ private fun BackgroundRunningCard() {
 
             HorizontalDivider()
 
-            // 3. Always-on reminder (manual)
+            // 3. Background activity (Samsung/Xiaomi/Huawei "Restricted" / sleeping apps)
+            val backgroundOk = batteryExempt && !backgroundRestricted
             BackgroundCheckRow(
-                label = "Keep screen / connection alive",
-                description = "On some phones (Xiaomi, Samsung, Huawei) you must also go to:\nSettings → Apps → Anova → Battery → \"No restrictions\" or enable \"Autostart\"",
-                checked = null,
-                buttonLabel = "Open App Settings",
-                onButtonClick = {
-                    context.startActivity(
-                        Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                            data = android.net.Uri.parse("package:${context.packageName}")
-                        }
-                    )
-                }
+                label = "Background activity allowed",
+                description = when {
+                    backgroundRestricted ->
+                        "Battery is set to \"Restricted\" — the connection will be cut in the background. " +
+                            "Open App Settings → Battery → \"Unrestricted\"."
+                    backgroundOk ->
+                        "Battery is unrestricted — the connection stays alive in the background"
+                    else ->
+                        "Set Settings → Apps → Anova → Battery to \"Unrestricted\" " +
+                            "(on some phones also enable \"Autostart\")."
+                },
+                checked = backgroundOk,
+                buttonLabel = if (backgroundOk) null else "Open App Settings",
+                onButtonClick = openAppDetails
             )
         }
     }
@@ -986,38 +1017,30 @@ private fun BackgroundRunningCard() {
 private fun BackgroundCheckRow(
     label: String,
     description: String,
-    checked: Boolean?,           // null = informational only (no icon state)
+    checked: Boolean,
     buttonLabel: String?,
     onButtonClick: () -> Unit
 ) {
     Row(verticalAlignment = Alignment.Top) {
         Icon(
-            imageVector = when {
-                checked == true  -> Icons.Default.CheckCircle
-                checked == false -> Icons.Default.Warning
-                else             -> Icons.Default.Warning
-            },
+            imageVector = if (checked) Icons.Default.CheckCircle else Icons.Default.Warning,
             contentDescription = null,
             modifier = Modifier.size(20.dp).padding(top = 2.dp),
-            tint = when {
-                checked == true  -> MaterialTheme.colorScheme.primary
-                checked == false -> MaterialTheme.colorScheme.error
-                else             -> MaterialTheme.colorScheme.onSurfaceVariant
-            }
+            tint = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
         )
         Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
+        // Button under the text, not beside it: a long label next to a button squeezed the
+        // description into a narrow column.
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(label, style = MaterialTheme.typography.bodyMedium)
             Text(description,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        if (buttonLabel != null) {
-            Spacer(Modifier.width(8.dp))
-            OutlinedButton(
-                onClick = onButtonClick,
-                modifier = Modifier.padding(top = 0.dp)
-            ) { Text(buttonLabel, style = MaterialTheme.typography.labelSmall) }
+            if (buttonLabel != null) {
+                OutlinedButton(onClick = onButtonClick, modifier = Modifier.padding(top = 4.dp)) {
+                    Text(buttonLabel, style = MaterialTheme.typography.labelSmall)
+                }
+            }
         }
     }
 }
