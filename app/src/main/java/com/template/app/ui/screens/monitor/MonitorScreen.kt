@@ -4,56 +4,40 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.background
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.DateRange
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Thermostat
 import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -65,72 +49,62 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.ui.unit.Dp
 import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
-import com.template.app.anova.ActiveTransport
+import com.template.app.anova.AnovaDeviceState
 import com.template.app.anova.AnovaStatus
 import com.template.app.anova.ConnectionMode
 import com.template.app.anova.ConnectionState
-import com.template.app.anova.ThresholdSettings
+import com.template.app.anova.CookGuard
+import com.template.app.anova.GuardRules
 import com.template.app.anova.TempUnit
 import com.template.app.anova.Temperatures
 import com.template.app.anova.cloud.AccessTokenStatus
 import com.template.app.anova.cloud.AuthStatus
 import com.template.app.anova.cloud.CloudAuthMode
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.foundation.Canvas
+import com.template.app.presets.Preset
 import com.template.app.presets.PresetsSheet
+import com.template.app.presets.PresetsViewModel
 import com.template.app.security.BiometricHelper
-import com.template.app.ui.theme.AnovaOrange
-import kotlinx.coroutines.delay
+import com.template.app.ui.theme.Night
+import com.template.app.ui.theme.NightPanel
+import com.template.app.ui.theme.NightPrimaryButton
+import com.template.app.ui.theme.NightSecondaryButton
+import com.template.app.ui.theme.NightStatus
+import com.template.app.ui.theme.NightSystemBars
+import com.template.app.ui.theme.NightTile
+import com.template.app.ui.theme.VSpace
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
-import kotlin.math.cos
-import kotlin.math.sin
+import kotlin.math.abs
 
-// ── Deep Charcoal design palette ─────────────────────────────────────────────
-private val DC_Bg          = Color(0xFF0F0F0F)
-private val DC_Surface     = Color(0xFF191919)
-private val DC_Track       = Color(0xFF1D1D1D)
-private val DC_ArcAmber    = Color(0xFFFF9500)
-private val DC_ArcRed      = Color(0xFFFF3300)
-private val DC_TipDot      = Color(0xFFFF5000)
-private val DC_TextPrimary = Color(0xFFEAEAEA)
-private val DC_TextDim     = Color(0xFF909090)
-private val DC_TextMuted   = Color(0xFF606060)
-private val DC_Orange      = Color(0xFFFF6600)
-private val DC_AlertBg     = Color(0x1AFF6600)
-private val DC_AlertBorder = Color(0x44FF6600)
+/** What the main screen is showing — one at a time, so it never gets crowded. */
+private enum class Phase { SIGN_IN, DISCONNECTED, CONNECTING, RECONNECTING, COOKER_OFFLINE, COOKING, READY }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MonitorScreen(
     onOpenSettings: () -> Unit = {},
     onOpenHistory: () -> Unit = {},
     onOpenSchedule: () -> Unit = {},
-    vm: AnovaViewModel = hiltViewModel()
+    vm: AnovaViewModel = hiltViewModel(),
+    presetsVm: PresetsViewModel = hiltViewModel()
 ) {
     val state          by vm.displayDeviceState.collectAsState()
     val thresholds     by vm.thresholds.collectAsState()
     val useCelsius     by vm.useCelsius.collectAsState()
     val mode           by vm.connectionMode.collectAsState()
-    val active         by vm.activeTransport.collectAsState()
     val localIp        by vm.localWifiIp.collectAsState()
     val cloudEmail     by vm.cloudEmail.collectAsState()
     val localPollMs    by vm.localPollMs.collectAsState()
@@ -143,22 +117,29 @@ fun MonitorScreen(
     val authState            by vm.authState.collectAsState()
     val accessTokenStatus    by vm.accessTokenStatus.collectAsState()
     val cloudAuthMode        by vm.cloudAuthMode.collectAsState()
+    val guardStatus          by vm.guardStatus.collectAsState()
+    val presets              by presetsVm.presets.collectAsState()
+    val guardActive = guardStatus.active
 
     val coroutineScope = rememberCoroutineScope()
 
     var showThresholdDialog    by remember { mutableStateOf(false) }
     var showConnectionSettings by remember { mutableStateOf(false) }
+    var showTempSheet          by remember { mutableStateOf(false) }
+    var showTimerSheet         by remember { mutableStateOf(false) }
+    var showStartSheet         by remember { mutableStateOf(false) }
     var showTempEditDialog     by remember { mutableStateOf(false) }
     var showTimerEditDialog    by remember { mutableStateOf(false) }
     var showDisconnectConfirm  by remember { mutableStateOf(false) }
-    val guardActive = vm.guardStatus.collectAsState().value.active
     var showPresetsSheet       by remember { mutableStateOf(false) }
-    var showSetDialog          by remember { mutableStateOf(false) }
+    var selectedPresetId       by remember { mutableStateOf<Long?>(null) }
     val context = LocalContext.current
     val is24h = android.text.format.DateFormat.is24HourFormat(context)
     var googleAuthSession      by remember { mutableStateOf<Pair<String, String>?>(null) }
     var isLoadingGoogleAuth    by remember { mutableStateOf(false) }
     var googleAuthError        by remember { mutableStateOf<String?>(null) }
+
+    NightSystemBars()
 
     fun launchGoogleSignIn() {
         showConnectionSettings = false
@@ -206,245 +187,192 @@ fun MonitorScreen(
     val hasUsableToken = accessTokenStatus == AccessTokenStatus.SAVED || accessTokenStatus == AccessTokenStatus.WORKING
     val needsSignIn = usesCloud && !isConnected && cloudEmail.isBlank() && !hasUsableToken &&
         authState.status != AuthStatus.SIGNED_IN
-    val minAlarmArmed by vm.minAlarmArmed.collectAsState()
     val isRunning = state.status == AnovaStatus.RUNNING
-    // Only a running timer has a finish time (an idle cooker's leftover timer doesn't).
-    val timerFinishEpochMs = state.timerMinutes?.takeIf { isRunning && isConnected && it > 0 }
-        ?.let { System.currentTimeMillis() + it * 60_000L }
     // The cooker itself is off the cloud (socket fine): commands would go nowhere.
     val cookerOffline = isConnected && state.deviceOnline == false
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        "anova",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = DC_Orange,
-                        letterSpacing = 0.5.sp
-                    )
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = DC_Bg),
-                actions = {
-                    IconButton(onClick = onOpenSchedule) {
-                        Icon(Icons.Default.DateRange, "Schedule", tint = DC_TextDim)
-                    }
-                    IconButton(onClick = onOpenHistory) {
-                        Icon(Icons.Default.History, "History", tint = DC_TextDim)
-                    }
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(Icons.Default.Settings, "Settings", tint = DC_TextDim)
+    val phase = when {
+        needsSignIn -> Phase.SIGN_IN
+        state.connectionState == ConnectionState.DISCONNECTED -> Phase.DISCONNECTED
+        state.connectionState == ConnectionState.SCANNING ||
+            state.connectionState == ConnectionState.CONNECTING -> Phase.CONNECTING
+        state.connectionState == ConnectionState.RECONNECTING -> Phase.RECONNECTING
+        cookerOffline -> Phase.COOKER_OFFLINE
+        // Connected, but the cooker hasn't reported yet: don't offer Start on a guess.
+        state.status == AnovaStatus.UNKNOWN && state.currentTemp == null -> Phase.CONNECTING
+        isRunning -> Phase.COOKING
+        else -> Phase.READY
+    }
+    val now = rememberNow(15_000L)
+    val sym = state.unit.symbol
+    fun deg(v: Float) = "%.1f°".format(v)
+    fun degC(c: Float) = deg(Temperatures.fromCelsius(c, useCelsius))
+
+    // Alarms are drawn above every screen by [AlarmHost] (MainActivity).
+    Box(Modifier.fillMaxSize().background(Night.Bg)) {
+        run {
+            Column(Modifier.fillMaxSize()) {
+                // ── Top row: status, menu ────────────────────────────────────
+                val acknowledgedAlarm = PRIORITY_FOR_STATUS.firstOrNull { it in guardStatus.alarms }
+                val (statusLabel, statusColor, hollow) = when {
+                    acknowledgedAlarm != null -> Triple(alarmShortLabel(acknowledgedAlarm), Night.Danger, false)
+                    else -> when (phase) {
+                        Phase.SIGN_IN -> Triple("Not signed in", Night.TextFaint, true)
+                        Phase.DISCONNECTED -> Triple("Not connected", Night.TextFaint, true)
+                        Phase.CONNECTING -> Triple(when (state.connectionState) {
+                            ConnectionState.SCANNING -> "Looking for your cooker"
+                            ConnectionState.CONNECTED -> "Waiting for the cooker"
+                            else -> "Connecting"
+                        }, Night.TextDim, true)
+                        Phase.RECONNECTING -> Triple("Reconnecting", Night.Warn, false)
+                        Phase.COOKER_OFFLINE -> Triple("Cooker offline", Night.Danger, false)
+                        Phase.COOKING -> Triple(cookingLabel(state), Night.Accent, false)
+                        Phase.READY -> Triple("Ready", Night.TextDim, true)
                     }
                 }
-            )
-        },
-        containerColor = DC_Bg
-    ) { innerPadding ->
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            val ringSize = (maxHeight * 0.33f).coerceIn(160.dp, 220.dp)
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-            // Status + device name
-            DarkStatusRow(state.connectionState, state.status, active, state.deviceName, state.deviceOnline)
-            val guardStatus by vm.guardStatus.collectAsState()
-            CookGuardStrip(
-                status = guardStatus,
-                useCelsius = useCelsius,
-                onAcknowledge = { vm.acknowledgeGuard() },
-                onResume = { vm.resumeGuardedCook() }
-            )
-
-            Spacer(Modifier.height(2.dp))
-
-            // Thermostat ring — sized to fit available screen height
-            Box(
-                modifier = Modifier.fillMaxWidth().weight(1f),
-                contentAlignment = Alignment.Center
-            ) {
-                ThermostatRing(
-                    currentTemp = state.currentTemp,
-                    targetTemp = state.targetTemp,
-                    unit = state.unit.symbol,
-                    ringDp = ringSize
-                )
-            }
-
-            Spacer(Modifier.height(6.dp))
-
-            // Info row: Target | Remaining | Updated
-            InfoRow(
-                targetTemp = state.targetTemp,
-                unit = state.unit.symbol,
-                timerMinutes = state.timerMinutes,
-                lastUpdated = state.lastUpdated,
-                isConnected = isConnected,
-                onTempClick = { if (isConnected && !cookerOffline) showTempEditDialog = true },
-                onTimerClick = { if (isConnected && !cookerOffline) showTimerEditDialog = true }
-            )
-
-            // Finishes row
-            if (timerFinishEpochMs != null) {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "Finishes ${formatFinishDate(timerFinishEpochMs, is24h)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = DC_TextDim,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-
-            Spacer(Modifier.height(6.dp))
-
-            // Alert strip — always shown while connected so there is always a way back
-            // into the threshold editor (even after the alert has been disabled).
-            if (isConnected) {
-                AlertStrip(
-                    minEnabled = thresholds.minTempEnabled && thresholds.minTemp > 0f,
-                    minTemp = thresholds.minTemp,
-                    isAuto = thresholds.isAutoMin,
-                    maxEnabled = thresholds.maxTempEnabled,
-                    maxTemp = thresholds.maxTemp,
-                    unit = state.unit.symbol,
-                    onClick = { showThresholdDialog = true }
-                )
-                Spacer(Modifier.height(8.dp))
-            }
-
-            // Threshold breach warning — the same conditions as the alarm itself: min only once
-            // the cook is up to temperature (not during heat-up), nothing on stale readings.
-            val cur = state.currentTemp
-            val minV = isConnected && isRunning && minAlarmArmed && thresholds.minTempEnabled &&
-                thresholds.minTemp > 0f && cur != null && cur <= thresholds.minTemp
-            val maxV = isConnected && thresholds.maxTempEnabled && cur != null && cur >= thresholds.maxTemp
-            if (minV || maxV) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    Modifier.fillMaxWidth().statusBarsPadding().padding(start = 24.dp, end = 8.dp, top = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.Warning, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(14.dp))
-                    Text(
-                        buildString {
-                            if (minV) append("Below min %.1f°".format(thresholds.minTemp))
-                            if (minV && maxV) append("  ·  ")
-                            if (maxV) append("Above max %.1f°".format(thresholds.maxTemp))
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error
+                    Box(Modifier.weight(1f)) { NightStatus(statusLabel, statusColor, hollow) }
+                    MainMenu(
+                        connected = state.connectionState != ConnectionState.DISCONNECTED,
+                        onHistory = onOpenHistory, onSchedule = onOpenSchedule, onSettings = onOpenSettings,
+                        onPresets = { showPresetsSheet = true },
+                        onAlerts = { showThresholdDialog = true },
+                        onConnection = { showConnectionSettings = true },
+                        onDisconnect = { showDisconnectConfirm = true }
                     )
                 }
-                Spacer(Modifier.height(8.dp))
-            }
 
-            // Cook control + presets — only when connected
-            if (isConnected) {
+                // ── The reading, and one plain sentence ──────────────────────
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    Modifier.weight(1f).fillMaxWidth().padding(horizontal = 28.dp),
+                    verticalArrangement = Arrangement.Center
                 ) {
-                    if (cookerOffline) {
-                        Text("The cooker is offline (no power or Wi-Fi) — controls are paused until it's back.",
-                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
-                    }
-                    CookControls(
-                        status = state.status,
-                        pending = cookCommandPending,
-                        enabled = !cookerOffline,
-                        onStart = { vm.startCook() },
-                        onStop = { vm.stopCook() },
-                        onUpdate = { showSetDialog = true }
+                    val live = phase == Phase.COOKING || phase == Phase.READY
+                    BigReading(
+                        text = state.currentTemp?.let { deg(it) } ?: "––",
+                        dim = !live || phase == Phase.READY,
+                        caption = "Water · $sym"
                     )
-                    PresetsButton(onClick = { showPresetsSheet = true })
-                }
-                Spacer(Modifier.height(10.dp))
-            }
-
-            if (needsSignIn) {
-                SignInBanner(
-                    expired = authState.status == AuthStatus.EXPIRED,
-                    email = authState.email,
-                    onSignIn = ::launchGoogleSignIn,
-                    onOtherOptions = { showConnectionSettings = true }
-                )
-                Spacer(Modifier.height(10.dp))
-            }
-
-            // Connect / Disconnect
-            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                ActionButton(
-                    connectionState = state.connectionState,
-                    onConnect = ::onConnectClicked,
-                    // Cancelling an attempt is harmless — unless a cook is being guarded: that
-                    // turns its protection off, so it's confirmed like a disconnect.
-                    onCancel = { if (guardActive) showDisconnectConfirm = true else vm.disconnect() },
-                    onDisconnect = { showDisconnectConfirm = true }
-                )
-            }
-
-            Spacer(Modifier.height(4.dp))
-
-            TextButton(onClick = { showConnectionSettings = true }) {
-                Text(
-                    "Configure connection",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = DC_TextDim
-                )
-            }
-
-            if (usesCloud && !needsSignIn) {
-                val viaToken = cloudAuthMode == CloudAuthMode.TOKEN ||
-                    (cloudAuthMode == null && hasUsableToken)
-                val tokenRejected = accessTokenStatus == AccessTokenStatus.REJECTED
-                Text(
-                    when {
-                        viaToken -> "Official Anova API (access token)"
-                        else -> {
-                            val account = when (authState.status) {
-                                AuthStatus.SIGNED_IN  -> "Signed in as: ${authState.email ?: "Anova account"}"
-                                AuthStatus.EXPIRED    -> "Sign-in expired"
-                                AuthStatus.SIGNED_OUT -> if (cloudEmail.isNotBlank()) "Account: $cloudEmail" else "Not signed in"
-                            }
-                            if (tokenRejected) "Access token rejected · $account (fallback)"
-                            else if (cloudAuthMode == CloudAuthMode.ACCOUNT && accessTokenStatus != AccessTokenStatus.NOT_SET) "$account (fallback)"
-                            else account
+                    VSpace(14.dp)
+                    val sentence = when {
+                        acknowledgedAlarm == CookGuard.Alarm.STOPPED ->
+                            "Your cook stopped unexpectedly. Resume it, or stop protecting it."
+                        acknowledgedAlarm != null ->
+                            "You've acknowledged the alarm. It will ring again if things get worse."
+                        else -> when (phase) {
+                            Phase.SIGN_IN -> "Connect to your Anova to see the water temperature."
+                            Phase.DISCONNECTED -> state.connectionError ?: "Not connected to your cooker."
+                            Phase.CONNECTING -> "One moment…"
+                            Phase.RECONNECTING -> "Lost the link for a moment. Trying again — your cooker keeps cooking on its own."
+                            Phase.COOKER_OFFLINE -> "Your cooker is off the network — check its power and Wi-Fi. Controls are paused until it's back."
+                            Phase.COOKING -> cookingSentence(state, now, is24h)
+                            Phase.READY -> state.targetTemp?.let { "Idle. Last set to ${deg(it)}." } ?: "Idle and ready."
                         }
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (!tokenRejected && (viaToken || authState.status == AuthStatus.SIGNED_IN || cloudEmail.isNotBlank())) DC_TextMuted
-                            else MaterialTheme.colorScheme.error.copy(alpha = 0.7f),
-                    textAlign = TextAlign.Center
-                )
-            }
+                    }
+                    Text(sentence, fontSize = 21.sp, lineHeight = 30.sp, color = Night.TextSoft)
+                    staleNote(state, phase, now)?.let {
+                        VSpace(6.dp)
+                        Text(it, fontSize = 15.sp, color = Night.Warn)
+                    }
+                    protectionLine(guardStatus, useCelsius, now)?.let { (text, warn) ->
+                        VSpace(16.dp)
+                        Text(text, fontSize = 15.sp, color = if (warn) Night.Warn else Night.Safe,
+                            fontWeight = FontWeight.Medium)
+                    }
+                    if (accessTokenStatus == AccessTokenStatus.REJECTED && usesCloud) {
+                        VSpace(10.dp)
+                        Text("Your access token was rejected — using the account sign-in instead.",
+                            fontSize = 14.sp, color = Night.Warn)
+                    }
+                }
 
-            // The banner already explains a sign-in problem; don't repeat it in red.
-            if (state.connectionError != null && !needsSignIn) {
-                Text(
-                    state.connectionError!!,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
-                )
+                // ── The one panel of actions ─────────────────────────────────
+                NightPanel {
+                    if (acknowledgedAlarm == CookGuard.Alarm.STOPPED) {
+                        NightPrimaryButton("Resume cook", onClick = { vm.resumeGuardedCook() })
+                    }
+                    when (phase) {
+                        Phase.SIGN_IN -> SignInPanel(
+                            expired = authState.status == AuthStatus.EXPIRED,
+                            email = authState.email,
+                            onSignIn = ::launchGoogleSignIn,
+                            onOtherOptions = { showConnectionSettings = true }
+                        )
+                        Phase.DISCONNECTED -> {
+                            NightPrimaryButton("Connect", onClick = ::onConnectClicked)
+                            NightSecondaryButton("Connection settings", { showConnectionSettings = true }, Modifier.fillMaxWidth())
+                            accountLine(usesCloud, cloudAuthMode, hasUsableToken, accessTokenStatus, authState.status, authState.email, cloudEmail)
+                                ?.let { Text(it, fontSize = 13.sp, color = Night.TextFaint, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center) }
+                        }
+                        Phase.CONNECTING -> NightSecondaryButton(
+                            "Cancel",
+                            // Cancelling is harmless — unless a cook is being guarded: that turns
+                            // its protection off, so it's confirmed like a disconnect.
+                            { if (guardActive) showDisconnectConfirm = true else vm.disconnect() },
+                            Modifier.fillMaxWidth()
+                        )
+                        Phase.RECONNECTING, Phase.COOKER_OFFLINE -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            NightTile("Try now", { Icon(Icons.Default.Refresh, null) }, onClick = { vm.retryConnection() })
+                            NightTile("Connection", { Icon(Icons.Default.Wifi, null) }, onClick = { showConnectionSettings = true })
+                        }
+                        Phase.COOKING -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            NightTile("Temp", { Icon(Icons.Default.Thermostat, null) }, onClick = { showTempSheet = true })
+                            NightTile("Timer", { Icon(Icons.Default.Timer, null) }, onClick = { showTimerSheet = true })
+                            HoldToStopButton(onStop = { vm.stopCook() }, modifier = Modifier.weight(1.4f), busy = cookCommandPending)
+                        }
+                        Phase.READY -> ReadyPanel(
+                            presets = presets,
+                            selectedId = selectedPresetId,
+                            onSelect = { selectedPresetId = if (selectedPresetId == it) null else it },
+                            onCustom = { showStartSheet = true },
+                            currentTarget = state.targetTemp,
+                            degC = ::degC,
+                            deg = ::deg,
+                            busy = cookCommandPending,
+                            onStart = {
+                                val p = presets.firstOrNull { it.id == selectedPresetId }
+                                if (p != null) vm.startCookWith(p.targetTemp, p.timerMinutes.takeIf { it > 0 }?.times(60))
+                                else vm.startCook()
+                            },
+                            onStartLater = onOpenSchedule
+                        )
+                    }
+                }
             }
-
-            Spacer(Modifier.height(8.dp))
         }
-        } // BoxWithConstraints
     }
 
     // ── Bottom sheets & dialogs ───────────────────────────────────────────────
+
+    if (showTempSheet) {
+        TemperatureSheet(
+            currentTarget = state.targetTemp, useCelsius = useCelsius,
+            onSetC = { vm.updateTempC(it) },
+            onTypeExact = { showTempSheet = false; showTempEditDialog = true },
+            onDismiss = { showTempSheet = false }
+        )
+    }
+
+    if (showTimerSheet) {
+        TimerSheet(
+            currentMinutes = state.timerMinutes,
+            formatFinish = { finishPhrase(it, is24h) },
+            onSet = { h, m -> vm.updateTimer(h, m) },
+            onTypeExact = { showTimerSheet = false; showTimerEditDialog = true },
+            onDismiss = { showTimerSheet = false }
+        )
+    }
+
+    if (showStartSheet) {
+        StartCookSheet(
+            lastTarget = state.targetTemp, useCelsius = useCelsius,
+            onStart = { c, secs -> vm.startCookWith(c, secs) },
+            onDismiss = { showStartSheet = false }
+        )
+    }
 
     if (showPresetsSheet) {
         PresetsSheet(
@@ -465,14 +393,6 @@ fun MonitorScreen(
             },
             autoPct = autoPct,
             onConfirm = { vm.updateThresholds(it) }, onDismiss = { showThresholdDialog = false }
-        )
-    }
-
-    if (activeAlerts.isNotEmpty()) {
-        ActiveAlertDialog(
-            alerts = activeAlerts,
-            onAcknowledge = { vm.acknowledgeAlerts() },
-            onSnooze = { vm.snoozeAlerts() }
         )
     }
 
@@ -507,17 +427,6 @@ fun MonitorScreen(
         )
     }
 
-    if (showSetDialog) {
-        SetCookDialog(
-            currentTarget = state.targetTemp,
-            useCelsius = useCelsius,
-            currentMinutes = state.timerMinutes,
-            onConfirmTempC = { vm.updateTempC(it) },
-            onConfirmTimer = { h, m -> vm.updateTimer(h, m) },
-            onDismiss = { showSetDialog = false }
-        )
-    }
-
     if (showTempEditDialog) {
         TempEditDialog(
             currentTarget = state.targetTemp, useCelsius = useCelsius,
@@ -537,7 +446,7 @@ fun MonitorScreen(
         AlertDialog(
             onDismissRequest = {},
             title = { Text("Signing in…") },
-            text = { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = AnovaOrange) } },
+            text = { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Night.Accent) } },
             confirmButton = {}
         )
     }
@@ -553,7 +462,7 @@ fun MonitorScreen(
     controlError?.let { err ->
         AlertDialog(
             onDismissRequest = { vm.dismissControlError() },
-            title = { Text("Error") }, text = { Text(err) },
+            title = { Text("Couldn't do that") }, text = { Text(err) },
             confirmButton = { TextButton(onClick = { vm.dismissControlError() }) { Text("OK") } }
         )
     }
@@ -593,674 +502,259 @@ fun MonitorScreen(
     }
 }
 
-// ── Thermostat ring ───────────────────────────────────────────────────────────
+// ── Pieces of the main screen ────────────────────────────────────────────────
 
+/** The water temperature, as large as the width allows: readable from across the room. */
 @Composable
-private fun ThermostatRing(currentTemp: Float?, targetTemp: Float?, unit: String, ringDp: Dp = 220.dp) {
-    val fillFraction = remember(currentTemp, targetTemp) {
-        if (currentTemp != null && targetTemp != null && targetTemp > 0f)
-            (currentTemp / targetTemp).coerceIn(0f, 1f)
-        else 0f
-    }
-    val animatedFill by animateFloatAsState(
-        targetValue = fillFraction,
-        animationSpec = tween(900, easing = FastOutSlowInEasing),
-        label = "arcFill"
-    )
-    val arcColor = lerp(DC_ArcAmber, DC_ArcRed, animatedFill)
-
-    Box(
-        modifier = Modifier.size(ringDp),
-        contentAlignment = Alignment.Center
-    ) {
-        val strokeDp = 14.dp
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val strokePx = strokeDp.toPx()
-            val radius   = (size.minDimension - strokePx) / 2f
-            val topLeft  = Offset((size.width - radius * 2) / 2f, (size.height - radius * 2) / 2f)
-            val arcSize  = Size(radius * 2, radius * 2)
-            val center   = Offset(size.width / 2f, size.height / 2f)
-
-            // Track
-            drawArc(
-                color      = DC_Track,
-                startAngle = 140f,
-                sweepAngle = 280f,
-                useCenter  = false,
-                topLeft    = topLeft,
-                size       = arcSize,
-                style      = Stroke(width = strokePx, cap = StrokeCap.Round)
-            )
-
-            // Animated fill
-            val fillSweep = animatedFill * 280f
-            if (fillSweep > 1f) {
-                drawArc(
-                    color      = arcColor,
-                    startAngle = 140f,
-                    sweepAngle = fillSweep,
-                    useCenter  = false,
-                    topLeft    = topLeft,
-                    size       = arcSize,
-                    style      = Stroke(width = strokePx, cap = StrokeCap.Round)
-                )
-                // Glowing tip dot
-                val tipAngleDeg = 140f + fillSweep
-                val tipRad      = Math.toRadians(tipAngleDeg.toDouble())
-                val tipX        = center.x + radius * cos(tipRad).toFloat()
-                val tipY        = center.y + radius * sin(tipRad).toFloat()
-                drawCircle(
-                    color  = DC_TipDot,
-                    radius = strokePx / 2f + 2.dp.toPx(),
-                    center = Offset(tipX, tipY)
-                )
-            }
-        }
-
-        // Center text
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            AnimatedContent(
-                targetState = currentTemp,
-                transitionSpec = { fadeIn(tween(300)) togetherWith fadeOut(tween(200)) },
-                label = "ringTemp"
-            ) { t ->
-                Text(
-                    text       = if (t != null) "%.1f".format(t) else "–",
-                    fontSize   = 62.sp,
-                    fontWeight = FontWeight.Bold,
-                    color      = DC_TextPrimary,
-                    letterSpacing = (-2).sp
-                )
-            }
-            Text(unit, fontSize = 15.sp, fontWeight = FontWeight.Light, color = DC_TextDim)
-            Spacer(Modifier.height(2.dp))
+private fun BigReading(text: String, dim: Boolean, caption: String) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val size = (maxWidth.value / 2.9f).coerceIn(72f, 124f).sp
+        Column {
             Text(
-                "CURRENT",
-                fontSize      = 9.sp,
-                letterSpacing = 2.sp,
-                color         = DC_TextMuted,
-                fontWeight    = FontWeight.Medium
+                text, fontSize = size, lineHeight = size, fontWeight = FontWeight.ExtraLight,
+                letterSpacing = (-3).sp, color = if (dim) Night.TextFaint else Night.Text,
+                modifier = Modifier.semantics { contentDescription = "Water temperature $text" }
             )
+            Text(caption.uppercase(), fontSize = 13.sp, letterSpacing = 1.5.sp, color = Night.TextFaint,
+                fontWeight = FontWeight.Medium)
         }
     }
 }
 
-// ── Status row ────────────────────────────────────────────────────────────────
-
 @Composable
-private fun DarkStatusRow(
-    connectionState: ConnectionState,
-    status: AnovaStatus,
-    activeTransport: ActiveTransport,
-    deviceName: String?,
-    deviceOnline: Boolean? = null
-) {
-    val cookerOffline = connectionState == ConnectionState.CONNECTED && deviceOnline == false
-    val dotColor = when {
-        connectionState != ConnectionState.CONNECTED -> Color(0xFF333333)
-        cookerOffline                               -> Color(0xFFFF3300)
-        status == AnovaStatus.RUNNING               -> Color(0xFF4CAF50)
-        status == AnovaStatus.STOPPED               -> Color(0xFFFF9500)
-        else                                        -> Color(0xFF444444)
-    }
-    val dotGlow = when {
-        connectionState == ConnectionState.CONNECTED && status == AnovaStatus.RUNNING -> Color(0xFF4CAF50)
-        connectionState == ConnectionState.CONNECTED && status == AnovaStatus.STOPPED -> Color(0xFFFF9500)
-        else -> Color.Transparent
-    }
-
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(top = 2.dp)
-        ) {
-            Box(
-                Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(dotColor)
-            )
-            Text(
-                buildString {
-                    append(if (cookerOffline) "Cooker offline" else dcStatusLabel(status, connectionState))
-                    if (connectionState == ConnectionState.CONNECTED && activeTransport != ActiveTransport.NONE) {
-                        append(" · ")
-                        append(activeTransport.displayName)
-                    }
-                },
-                style     = MaterialTheme.typography.labelSmall,
-                color     = DC_TextDim,
-                fontWeight = FontWeight.Medium
-            )
-        }
-        if (cookerOffline) {
-            Text(
-                "The cloud can't reach your cooker — check it's powered on and on Wi-Fi",
-                style  = MaterialTheme.typography.labelSmall,
-                color  = DC_TextMuted,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 24.dp)
-            )
-        } else if (deviceName != null && connectionState == ConnectionState.CONNECTED) {
-            Text(
-                deviceName,
-                style  = MaterialTheme.typography.labelSmall,
-                color  = DC_TextMuted,
-                textAlign = TextAlign.Center
-            )
-        }
-    }
-}
-
-// ── Info row (Target | Remaining | Updated) ───────────────────────────────────
-
-@Composable
-private fun InfoRow(
-    targetTemp: Float?, unit: String, timerMinutes: Int?, lastUpdated: Long,
-    isConnected: Boolean, onTempClick: () -> Unit, onTimerClick: () -> Unit
-) {
-    // Refresh current time every 30 s so the lag counter stays accurate without polling
-    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) { delay(30_000L); nowMs = System.currentTimeMillis() }
-    }
-    val lagMin = if (lastUpdated > 0L) ((nowMs - lastUpdated) / 60_000L).toInt().coerceAtLeast(0) else -1
-    val updatedValue = if (lastUpdated > 0L) "${formatHHmm(lastUpdated)} ($lagMin)" else "–"
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        // Target
-        InfoCell(
-            label    = "TARGET",
-            value    = if (targetTemp != null) "%.1f%s".format(targetTemp, unit) else "–",
-            isAccent = targetTemp != null,
-            onClick  = if (isConnected && targetTemp != null) onTempClick else null
-        )
-
-        Box(Modifier.width(1.dp).height(30.dp).background(Color(0xFF2A2A2A)))
-
-        // Remaining
-        InfoCell(
-            label    = "REMAINING",
-            value    = formatTimer(timerMinutes),
-            isAccent = false,
-            onClick  = if (isConnected) onTimerClick else null
-        )
-
-        Box(Modifier.width(1.dp).height(30.dp).background(Color(0xFF2A2A2A)))
-
-        // Updated
-        InfoCell(
-            label    = "UPDATED",
-            value    = updatedValue,
-            isAccent = false,
-            onClick  = null
-        )
-    }
-}
-
-@Composable
-private fun InfoCell(label: String, value: String, isAccent: Boolean, onClick: (() -> Unit)?) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(
-            label,
-            fontSize      = 9.sp,
-            letterSpacing = 1.2.sp,
-            fontWeight    = FontWeight.SemiBold,
-            color         = DC_TextMuted
-        )
-        // Fixed height keeps all three cells vertically aligned regardless of whether
-        // the value is wrapped in a TextButton (48dp min-touch target) or plain Text.
-        Box(
-            modifier = Modifier.height(40.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            if (onClick != null) {
-                TextButton(
-                    onClick = onClick,
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                ) {
-                    Text(
-                        value,
-                        fontSize   = 17.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color      = if (isAccent) DC_Orange else DC_TextDim
-                    )
-                }
-            } else {
-                Text(
-                    value,
-                    fontSize   = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color      = if (isAccent) DC_Orange else DC_TextDim
-                )
-            }
-        }
-    }
-}
-
-// ── Active alert popup ────────────────────────────────────────────────────────
-
-@Composable
-private fun ActiveAlertDialog(
-    alerts: List<ActiveAlert>,
-    onAcknowledge: () -> Unit,
-    onSnooze: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = { /* must acknowledge explicitly */ },
-        title = { Text("⚠ Active Alert") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                alerts.forEach { alert -> Text(alert.message) }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "The alert will keep firing every 2 minutes while the condition is active.",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onAcknowledge) { Text("Acknowledge") }
-        },
-        dismissButton = {
-            TextButton(onClick = onSnooze) { Text("Snooze 5 min") }
-        }
-    )
-}
-
-// ── Alert strip ───────────────────────────────────────────────────────────────
-
-@Composable
-private fun AlertStrip(
-    minEnabled: Boolean,
-    minTemp: Float,
-    isAuto: Boolean,
-    maxEnabled: Boolean,
-    maxTemp: Float,
-    unit: String,
-    onClick: () -> Unit
-) {
-    val anyEnabled = minEnabled || maxEnabled
-    val label = when {
-        minEnabled && maxEnabled ->
-            "Alert below %.1f%s%s  ·  above %.1f%s".format(minTemp, unit, if (isAuto) " (auto)" else "", maxTemp, unit)
-        minEnabled ->
-            "Alert below %.1f%s%s".format(minTemp, unit, if (isAuto) " (auto)" else "")
-        maxEnabled ->
-            "Alert above %.1f%s".format(maxTemp, unit)
-        else ->
-            "Temperature alert off — tap to set"
-    }
-    // Muted styling when no alert is active so the row still reads as a tappable entry point.
-    val contentColor = if (anyEnabled) DC_Orange else DC_TextMuted
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .background(DC_AlertBg, RoundedCornerShape(14.dp))
-            .border(1.dp, DC_AlertBorder, RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Icon(Icons.Default.NotificationsActive, null, tint = contentColor, modifier = Modifier.size(16.dp))
-        Text(
-            label,
-            style      = MaterialTheme.typography.bodySmall,
-            fontWeight = FontWeight.SemiBold,
-            color      = contentColor,
-            modifier   = Modifier.weight(1f)
-        )
-        Icon(Icons.Default.Settings, null, tint = contentColor.copy(alpha = 0.6f), modifier = Modifier.size(14.dp))
-    }
-}
-
-// ── Cook controls (Start · Stop · Update temp) ────────────────────────────────
-
-@Composable
-private fun CookControls(
-    status: AnovaStatus,
-    pending: Boolean,
-    enabled: Boolean = true,
-    onStart: () -> Unit,
-    onStop: () -> Unit,
-    onUpdate: () -> Unit
-) {
-    val isRunning = status == AnovaStatus.RUNNING
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        // Start
-        Button(
-            onClick = onStart,
-            modifier = Modifier.weight(1f).height(52.dp),
-            shape  = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = Color(0xFF2E7D32),
-                contentColor   = Color.White,
-                disabledContainerColor = Color(0xFF1A3D1A),
-                disabledContentColor   = Color(0xFF4A7A4A)
-            ),
-            enabled = enabled && !isRunning && !pending
-        ) {
-            if (pending && !isRunning) {
-                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF4A7A4A))
-            } else {
-                Text("Start", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-            }
-        }
-
-        // Stop
-        Button(
-            onClick = onStop,
-            modifier = Modifier.weight(1f).height(52.dp),
-            shape  = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = Color(0xFFD32F2F),
-                contentColor   = Color.White,
-                disabledContainerColor = Color(0xFF3D1A1A),
-                disabledContentColor   = Color(0xFF7A4A4A)
-            ),
-            enabled = enabled && isRunning && !pending
-        ) {
-            if (pending && isRunning) {
-                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF7A4A4A))
-            } else {
-                Text("Stop", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-            }
-        }
-
-        // Set target temp + timer
-        OutlinedButton(
-            onClick = onUpdate,
-            enabled = enabled,
-            modifier = Modifier.weight(1f).height(52.dp),
-            shape  = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, DC_Track),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = DC_TextDim)
-        ) {
-            Icon(Icons.Default.Tune, null, modifier = Modifier.size(15.dp))
-            Spacer(Modifier.width(4.dp))
-            Text("Set", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-        }
-    }
-}
-
-// ── Presets button ────────────────────────────────────────────────────────────
-
-@Composable
-private fun PresetsButton(onClick: () -> Unit) {
-    OutlinedButton(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth().height(48.dp),
-        shape  = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, DC_AlertBorder),
-        colors = ButtonDefaults.outlinedButtonColors(contentColor = DC_Orange)
-    ) {
-        Icon(Icons.Default.Tune, null, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(7.dp))
-        Text("Presets", fontWeight = FontWeight.SemiBold)
-    }
-}
-
-// ── Connect/Disconnect button ─────────────────────────────────────────────────
-
-@Composable
-private fun ActionButton(
-    connectionState: ConnectionState,
-    onConnect: () -> Unit,
-    onCancel: () -> Unit,
+private fun MainMenu(
+    connected: Boolean,
+    onHistory: () -> Unit,
+    onSchedule: () -> Unit,
+    onSettings: () -> Unit,
+    onPresets: () -> Unit,
+    onAlerts: () -> Unit,
+    onConnection: () -> Unit,
     onDisconnect: () -> Unit
 ) {
-    when (connectionState) {
-        ConnectionState.DISCONNECTED -> Button(
-            onClick = onConnect,
-            modifier = Modifier.fillMaxWidth().height(56.dp),
-            shape  = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = DC_Orange, contentColor = Color.White)
-        ) { Text("Connect", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold) }
-
-        ConnectionState.SCANNING, ConnectionState.CONNECTING, ConnectionState.RECONNECTING -> OutlinedButton(
-            onClick  = onCancel,
-            modifier = Modifier.fillMaxWidth().height(56.dp),
-            shape    = RoundedCornerShape(16.dp),
-            border   = BorderStroke(1.dp, DC_Track),
-            colors   = ButtonDefaults.outlinedButtonColors(contentColor = DC_TextDim)
-        ) {
-            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = DC_Orange)
-            Spacer(Modifier.width(10.dp))
-            Text(
-                when (connectionState) {
-                    ConnectionState.SCANNING     -> "Scanning…  ·  Cancel"
-                    ConnectionState.RECONNECTING -> "Reconnecting…  ·  Cancel"
-                    else                         -> "Connecting…  ·  Cancel"
-                },
-                style = MaterialTheme.typography.labelLarge
-            )
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }, modifier = Modifier.size(56.dp)) {
+            Icon(Icons.Default.MoreVert, contentDescription = "Menu", tint = Night.TextDim)
         }
-
-        ConnectionState.CONNECTED -> OutlinedButton(
-            onClick  = onDisconnect,
-            modifier = Modifier.fillMaxWidth().height(48.dp),
-            shape    = RoundedCornerShape(16.dp),
-            border   = BorderStroke(1.dp, DC_Track),
-            colors   = ButtonDefaults.outlinedButtonColors(contentColor = DC_TextDim)
-        ) { Text("Disconnect", style = MaterialTheme.typography.labelLarge) }
-    }
-}
-
-// ── Sign-in banner ────────────────────────────────────────────────────────────
-
-/**
- * Cook guard summary: one quiet line while all is well, a red card with the problem and
- * Acknowledge / Resume while an alarm is active.
- */
-@Composable
-private fun CookGuardStrip(
-    status: com.template.app.anova.CookGuard.Status,
-    useCelsius: Boolean,
-    onAcknowledge: () -> Unit,
-    onResume: () -> Unit
-) {
-    val session = status.session
-    if (session == null && status.alarms.isEmpty()) return
-    val line = if (useCelsius) "%.1f°C".format(status.safeLineC) else "%.1f°F".format(Temperatures.cToF(status.safeLineC))
-    val x = session?.exposure
-    val below = x?.belowMs ?: 0L
-    val unknown = x?.unknownMs ?: 0L
-    val exposureText = buildString {
-        append("below $line: ${com.template.app.anova.GuardRules.formatDuration(below)}")
-        if (unknown >= 60_000L) append(" · no data: ${com.template.app.anova.GuardRules.formatDuration(unknown)}")
-    }
-    if (status.alarms.isEmpty()) {
-        Text(
-            "Cook guard on · $exposureText",
-            style = MaterialTheme.typography.labelSmall,
-            color = if (below >= 60_000L) MaterialTheme.colorScheme.error else DC_TextDim,
-            modifier = Modifier.padding(top = 2.dp)
-        )
-        return
-    }
-    val titles = status.alarms.joinToString(" · ") {
-        when (it) {
-            com.template.app.anova.CookGuard.Alarm.STOPPED         -> "Cook stopped"
-            com.template.app.anova.CookGuard.Alarm.COOKER_OFFLINE  -> "Cooker offline"
-            com.template.app.anova.CookGuard.Alarm.CONNECTION_LOST -> "No connection"
-            com.template.app.anova.CookGuard.Alarm.NO_READINGS     -> "No readings"
-            com.template.app.anova.CookGuard.Alarm.LOW_TEMP        -> "Water below $line"
-            com.template.app.anova.CookGuard.Alarm.LOW_WATER       -> "Water level low"
-            com.template.app.anova.CookGuard.Alarm.HEATER_FAULT    -> "Heater fault"
-        }
-    }
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
-    ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(titles, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onErrorContainer)
-            Text(exposureText.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onErrorContainer)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (status.ringing.isNotEmpty()) {
-                    Button(onClick = onAcknowledge) { Text("Acknowledge") }
-                }
-                if (com.template.app.anova.CookGuard.Alarm.STOPPED in status.alarms) {
-                    OutlinedButton(onClick = onResume) { Text("Resume cook") }
-                }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = Night.Panel) {
+            val colors = MenuDefaults.itemColors(textColor = Night.Text)
+            @Composable fun item(label: String, action: () -> Unit) =
+                DropdownMenuItem(text = { Text(label, fontSize = 16.sp) }, colors = colors,
+                    onClick = { open = false; action() })
+            item("History", onHistory)
+            item("Schedule", onSchedule)
+            item("Presets", onPresets)
+            item("Temperature alerts", onAlerts)
+            HorizontalDivider(color = Night.Divider)
+            item("Connection", onConnection)
+            item("Settings", onSettings)
+            if (connected) {
+                HorizontalDivider(color = Night.Divider)
+                DropdownMenuItem(
+                    text = { Text("Disconnect", fontSize = 16.sp, color = Night.Danger) },
+                    onClick = { open = false; onDisconnect() }
+                )
             }
         }
     }
 }
 
+/** Idle: pick a favorite (or set one up), then one big Start. */
 @Composable
-private fun SignInBanner(
+private fun ReadyPanel(
+    presets: List<Preset>,
+    selectedId: Long?,
+    onSelect: (Long) -> Unit,
+    onCustom: () -> Unit,
+    currentTarget: Float?,
+    degC: (Float) -> String,
+    deg: (Float) -> String,
+    busy: Boolean,
+    onStart: () -> Unit,
+    onStartLater: () -> Unit
+) {
+    Text("Start a cook", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Night.TextDim,
+        modifier = Modifier.padding(horizontal = 4.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        presets.take(3).forEach { p ->
+            val selected = p.id == selectedId
+            PresetTile(
+                title = degC(p.targetTemp),
+                subtitle = p.name,
+                selected = selected,
+                onClick = { onSelect(p.id) }
+            )
+        }
+        NightTile("Custom", { Icon(Icons.Default.Add, null) }, onClick = onCustom)
+    }
+    val selected = presets.firstOrNull { it.id == selectedId }
+    val label = when {
+        selected != null -> "Start · ${degC(selected.targetTemp)}" +
+            (selected.timerMinutes.takeIf { it > 0 }?.let { " for ${formatHm(it)}" } ?: "")
+        currentTarget != null -> "Start · ${deg(currentTarget)}"
+        else -> "Start"
+    }
+    NightPrimaryButton(label, onClick = onStart, busy = busy)
+    TextButton(onClick = onStartLater, modifier = Modifier.fillMaxWidth()) {
+        Text("Start later…", fontSize = 15.sp, color = Night.TextDim)
+    }
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.RowScope.PresetTile(
+    title: String, subtitle: String, selected: Boolean, onClick: () -> Unit
+) {
+    androidx.compose.material3.OutlinedButton(
+        onClick = onClick,
+        modifier = Modifier.weight(1f).height(76.dp),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+        border = BorderStroke(1.5.dp, if (selected) Night.Accent else Color.Transparent),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(6.dp),
+        colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
+            containerColor = if (selected) Night.AccentBg else Night.Tile, contentColor = Night.Text
+        )
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                color = if (selected) Night.AccentSoft else Night.Text, maxLines = 1)
+            Text(subtitle, fontSize = 12.sp, color = Night.TextDim, maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun SignInPanel(
     expired: Boolean,
     email: String?,
     onSignIn: () -> Unit,
     onOtherOptions: () -> Unit
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(DC_AlertBg)
-            .border(1.dp, DC_AlertBorder, RoundedCornerShape(16.dp))
-            .padding(14.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Text(
-            if (expired) "Your Anova sign-in has expired" else "Connect to your Anova",
-            style = MaterialTheme.typography.titleSmall,
-            color = DC_TextPrimary,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center
-        )
-        Text(
-            if (expired)
-                "Anova ended the saved session${email?.let { " for $it" } ?: ""}. Paste an access token from the Anova Oven app (official API), or sign in again — your settings and history are kept."
-            else
-                "Paste a Personal Access Token from the Anova Oven app (More → Developer) — the official API, recommended. Or sign in with your Anova account.",
-            style = MaterialTheme.typography.bodySmall,
-            color = DC_TextDim,
-            textAlign = TextAlign.Center
-        )
-        Button(
-            onClick = onOtherOptions,
-            modifier = Modifier.fillMaxWidth().height(48.dp),
-            shape = RoundedCornerShape(12.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = DC_Orange, contentColor = Color.White)
-        ) { Text("Use access token", fontWeight = FontWeight.SemiBold) }
-        TextButton(onClick = onSignIn) {
-            Text(if (expired) "Sign in again with Google" else "Sign in with Google",
-                style = MaterialTheme.typography.labelMedium, color = DC_TextDim)
-        }
+    Text(
+        if (expired) "Your Anova sign-in has expired" else "Connect to your Anova",
+        fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Night.Text,
+        modifier = Modifier.padding(horizontal = 4.dp)
+    )
+    Text(
+        if (expired)
+            "Anova ended the saved session${email?.let { " for $it" } ?: ""}. Paste an access token from the Anova Oven app (official API), or sign in again — your settings and history are kept."
+        else
+            "Paste a Personal Access Token from the Anova Oven app (More → Developer) — the official API, recommended. Or sign in with your Anova account.",
+        fontSize = 14.sp, lineHeight = 20.sp, color = Night.TextDim,
+        modifier = Modifier.padding(horizontal = 4.dp)
+    )
+    NightPrimaryButton("Use access token", onClick = onOtherOptions)
+    TextButton(onClick = onSignIn, modifier = Modifier.fillMaxWidth()) {
+        Text(if (expired) "Sign in again with Google" else "Sign in with Google", fontSize = 15.sp, color = Night.TextDim)
     }
 }
 
-// ── Combined Set dialog (temp + timer) ────────────────────────────────────────
+// ── Words ────────────────────────────────────────────────────────────────────
 
-@Composable
-private fun SetCookDialog(
-    currentTarget: Float?,
-    useCelsius: Boolean,
-    currentMinutes: Int?,
-    onConfirmTempC: (Float) -> Unit,
-    onConfirmTimer: (hours: Int, minutes: Int) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val sym = if (useCelsius) "°C" else "°F"
-    var tempText by remember { mutableStateOf(currentTarget?.let { "%.1f".format(it) } ?: "") }
-    var tempError by remember { mutableStateOf<String?>(null) }
-    var hours    by remember { mutableStateOf(currentMinutes?.div(60)?.toString() ?: "0") }
-    var minutes  by remember { mutableStateOf(currentMinutes?.rem(60)?.toString() ?: "0") }
-    var timerError by remember { mutableStateOf<String?>(null) }
+private val PRIORITY_FOR_STATUS = listOf(
+    CookGuard.Alarm.STOPPED, CookGuard.Alarm.LOW_TEMP, CookGuard.Alarm.HEATER_FAULT, CookGuard.Alarm.LOW_WATER,
+    CookGuard.Alarm.COOKER_OFFLINE, CookGuard.Alarm.CONNECTION_LOST, CookGuard.Alarm.NO_READINGS
+)
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Set Temperature & Timer") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                // Temperature section
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Temperature", style = MaterialTheme.typography.labelMedium, color = DC_TextDim)
-                    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = tempText,
-                            onValueChange = { tempText = it; tempError = null },
-                            label = { Text("Target ($sym)") },
-                            singleLine = true,
-                            isError = tempError != null,
-                            supportingText = tempError?.let { { Text(it) } },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(
-                            onClick = {
-                                when (val r = Temperatures.parseTarget(tempText, useCelsius)) {
-                                    is Temperatures.Parsed.Ok -> { onConfirmTempC(r.celsius); onDismiss() }
-                                    is Temperatures.Parsed.Error -> tempError = r.message
-                                }
-                            },
-                            modifier = Modifier.padding(top = 8.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = DC_Orange),
-                            shape = RoundedCornerShape(12.dp)
-                        ) { Text("Set") }
-                    }
-                }
-
-                Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF2A2A2A)))
-
-                // Timer section
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Time remaining", style = MaterialTheme.typography.labelMedium, color = DC_TextDim)
-                    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = hours, onValueChange = { hours = it; timerError = null },
-                            label = { Text("h") }, singleLine = true, isError = timerError != null,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
-                            value = minutes, onValueChange = { minutes = it; timerError = null },
-                            label = { Text("min") }, singleLine = true, isError = timerError != null,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(
-                            onClick = {
-                                val err = validateTimer(hours, minutes)
-                                if (err != null) timerError = err
-                                else { onConfirmTimer(hours.trim().ifEmpty { "0" }.toInt(), minutes.trim().ifEmpty { "0" }.toInt()); onDismiss() }
-                            },
-                            modifier = Modifier.padding(top = 8.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = DC_Orange),
-                            shape = RoundedCornerShape(12.dp)
-                        ) { Text("Set") }
-                    }
-                    timerError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                }
-            }
-        },
-        confirmButton = {},
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
-    )
+private fun alarmShortLabel(a: CookGuard.Alarm) = when (a) {
+    CookGuard.Alarm.STOPPED -> "Cook stopped"
+    CookGuard.Alarm.COOKER_OFFLINE -> "Cooker offline"
+    CookGuard.Alarm.CONNECTION_LOST -> "No connection"
+    CookGuard.Alarm.NO_READINGS -> "No readings"
+    CookGuard.Alarm.LOW_TEMP -> "Water too cool"
+    CookGuard.Alarm.LOW_WATER -> "Water level low"
+    CookGuard.Alarm.HEATER_FAULT -> "Cooker fault"
 }
+
+/** Within this of the target counts as "holding". */
+private const val HOLD_BAND = 0.5f
+
+private fun cookingLabel(s: AnovaDeviceState): String {
+    val cur = s.currentTemp; val t = s.targetTemp
+    return when {
+        cur == null || t == null -> "Cooking"
+        cur < t - HOLD_BAND -> "Heating up"
+        else -> "Cooking"
+    }
+}
+
+private fun cookingSentence(s: AnovaDeviceState, now: Long, is24h: Boolean): String {
+    val cur = s.currentTemp; val t = s.targetTemp
+    val first = when {
+        t == null -> "Cooking."
+        cur == null -> "Cooking at %.1f°.".format(t)
+        abs(cur - t) <= HOLD_BAND -> "Holding steady at %.1f°.".format(t)
+        cur < t -> "Heating up to %.1f°.".format(t)
+        else -> "Cooling down to %.1f°.".format(t)
+    }
+    val finish = s.timerMinutes?.takeIf { it > 0 }?.let { "Done ${finishPhrase(now + it * 60_000L, is24h)}." }
+        ?: "No timer set."
+    return "$first $finish"
+}
+
+/** "today at 11:58", "tomorrow at 7:30 AM", "Sat at 11:58". */
+private fun finishPhrase(atMs: Long, is24h: Boolean): String {
+    val cal = Calendar.getInstance()
+    val today = cal.get(Calendar.DAY_OF_YEAR) to cal.get(Calendar.YEAR)
+    cal.add(Calendar.DAY_OF_YEAR, 1)
+    val tomorrow = cal.get(Calendar.DAY_OF_YEAR) to cal.get(Calendar.YEAR)
+    cal.timeInMillis = atMs
+    val day = cal.get(Calendar.DAY_OF_YEAR) to cal.get(Calendar.YEAR)
+    val time = SimpleDateFormat(if (is24h) "HH:mm" else "h:mm a", Locale.getDefault()).format(Date(atMs))
+    val dayWord = when (day) {
+        today -> "today"
+        tomorrow -> "tomorrow"
+        else -> SimpleDateFormat("EEE d MMM", Locale.getDefault()).format(Date(atMs))
+    }
+    return "$dayWord at $time"
+}
+
+/** Readings older than this are called out (the cloud pushes every few seconds while cooking). */
+private const val STALE_MS = 3 * 60_000L
+
+private fun staleNote(s: AnovaDeviceState, phase: Phase, now: Long): String? {
+    if (phase != Phase.COOKING && phase != Phase.RECONNECTING && phase != Phase.COOKER_OFFLINE) return null
+    if (s.lastUpdated <= 0L || s.currentTemp == null) return null
+    val age = now - s.lastUpdated
+    return if (age >= STALE_MS) "Last reading ${GuardRules.formatDuration(age)} ago." else null
+}
+
+/** The calm blue line that says the cook is being watched — or how long it was too cool. */
+private fun protectionLine(status: CookGuard.Status, useCelsius: Boolean, now: Long): Pair<String, Boolean>? {
+    val s = status.session ?: return null
+    if (status.alarms.isNotEmpty()) return null
+    val line = "%.1f°".format(Temperatures.fromCelsius(status.safeLineC, useCelsius))
+    val below = s.exposure.belowMs
+    val noData = s.exposure.unknownMs
+    return when {
+        below >= 60_000L -> "Protected · below $line for ${GuardRules.formatDuration(below)} so far" to true
+        noData >= 5 * 60_000L -> "Protected · no readings for ${GuardRules.formatDuration(noData)} so far" to true
+        else -> "Protected overnight · alarms armed" to false
+    }
+}
+
+private fun accountLine(
+    usesCloud: Boolean,
+    cloudAuthMode: CloudAuthMode?,
+    hasUsableToken: Boolean,
+    tokenStatus: AccessTokenStatus,
+    authStatus: AuthStatus,
+    authEmail: String?,
+    cloudEmail: String
+): String? {
+    if (!usesCloud) return null
+    val viaToken = cloudAuthMode == CloudAuthMode.TOKEN || (cloudAuthMode == null && hasUsableToken)
+    if (viaToken) return "Official Anova API (access token)"
+    val account = when (authStatus) {
+        AuthStatus.SIGNED_IN  -> "Signed in as ${authEmail ?: "Anova account"}"
+        AuthStatus.EXPIRED    -> "Sign-in expired"
+        AuthStatus.SIGNED_OUT -> if (cloudEmail.isNotBlank()) "Account: $cloudEmail" else "Not signed in"
+    }
+    return if (tokenStatus != AccessTokenStatus.NOT_SET) "$account (fallback)" else account
+}
+
+// ── Exact-value dialogs (from "type exact" in the sheets) ─────────────────────
 
 /** Returns an error message, or null if [h]/[m] form a valid, non-zero duration. */
 private fun validateTimer(h: String, m: String): String? {
@@ -1348,35 +842,3 @@ private fun TimerEditDialog(currentMinutes: Int?, onConfirm: (hours: Int, minute
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
-
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-private fun formatTimer(timerMinutes: Int?): String {
-    if (timerMinutes == null) return "– –"
-    val h = timerMinutes / 60; val m = timerMinutes % 60
-    return if (h > 0) "%dh %02dm".format(h, m) else "%dm".format(m)
-}
-
-private fun dcStatusLabel(status: AnovaStatus, cs: ConnectionState) = when {
-    cs == ConnectionState.DISCONNECTED  -> "Not connected"
-    cs == ConnectionState.SCANNING      -> "Scanning…"
-    cs == ConnectionState.CONNECTING    -> "Connecting…"
-    cs == ConnectionState.RECONNECTING  -> "Reconnecting…"
-    status == AnovaStatus.RUNNING       -> "Running"
-    status == AnovaStatus.STOPPED       -> "Stopped"
-    else                                -> "Connected"
-}
-
-private val ActiveTransport.displayName get() = when (this) {
-    ActiveTransport.BLUETOOTH  -> "Bluetooth"
-    ActiveTransport.LOCAL_WIFI -> "Wi-Fi"
-    ActiveTransport.CLOUD      -> "Cloud"
-    ActiveTransport.NONE       -> ""
-}
-
-private val hhmm       = SimpleDateFormat("HH:mm", Locale.getDefault())
-private val finishFmt24 = SimpleDateFormat("EEE d MMM · HH:mm", Locale.getDefault())
-private val finishFmt12 = SimpleDateFormat("EEE d MMM · h:mm a", Locale.getDefault())
-private fun formatHHmm(millis: Long): String = hhmm.format(Date(millis))
-private fun formatFinishDate(millis: Long, is24h: Boolean): String =
-    (if (is24h) finishFmt24 else finishFmt12).format(Date(millis))

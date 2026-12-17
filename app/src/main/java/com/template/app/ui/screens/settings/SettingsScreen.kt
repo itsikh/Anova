@@ -10,7 +10,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.background
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import com.template.app.ui.theme.Night
+import com.template.app.ui.theme.NightSystemBars
+import com.template.app.ui.theme.NightTopBar
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -52,7 +62,6 @@ import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -138,24 +147,15 @@ fun SettingsScreen(
     var showClearLogsDialog   by remember { mutableStateOf(false) }
     var logsCleared           by remember { mutableStateOf(false) }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Settings") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                }
-            )
-        }
-    ) { paddingValues ->
+    NightSystemBars()
+    Column(Modifier.fillMaxSize().background(Night.Bg)) {
+        NightTopBar("Settings", onBack)
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(paddingValues)
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
+                .navigationBarsPadding()
+                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             SettingsScaffold(
@@ -169,8 +169,26 @@ fun SettingsScreen(
                 onShowBugButtonToggle = { viewModel.setShowBugButton(it) }
             ) {
 
-                // ── Anova Device ──────────────────────────────────────────────
-                SectionHeader("Anova Device")
+                // ── Ready for tonight? ────────────────────────────────────────
+                BackgroundRunningCard(onTestAlarm = { viewModel.testAlarm() }, alarmVolumeOk = { viewModel.alarmVolumeOk() })
+
+                Spacer(Modifier.height(16.dp))
+
+                // ── Cook guard ────────────────────────────────────────────────
+                SectionHeader("Cook guard")
+                Spacer(Modifier.height(8.dp))
+                CookGuardCard(viewModel)
+
+                Spacer(Modifier.height(16.dp))
+
+                SectionHeader("Alarm sound")
+                Spacer(Modifier.height(8.dp))
+                AlertSoundCard(viewModel = viewModel)
+
+                Spacer(Modifier.height(16.dp))
+
+                // ── Cooker ────────────────────────────────────────────────────
+                SectionHeader("Cooker")
                 Spacer(Modifier.height(8.dp))
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -220,42 +238,6 @@ fun SettingsScreen(
                             Switch(checked = tempCelsius, onCheckedChange = { viewModel.setTempUnitCelsius(it) })
                         }
 
-                        HorizontalDivider()
-
-                        // App theme
-                        val appTheme by viewModel.appTheme.collectAsState()
-                        Text("App Theme", style = MaterialTheme.typography.labelLarge)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("DARK", "LIGHT", "SYSTEM").forEach { t ->
-                                FilterChip(
-                                    selected = appTheme == t,
-                                    onClick = { viewModel.setAppTheme(t) },
-                                    label = { Text(t.lowercase().replaceFirstChar { it.uppercase() }) }
-                                )
-                            }
-                        }
-
-                        HorizontalDivider()
-
-                        // History sample interval
-                        val sampleMs by viewModel.historySampleMs.collectAsState()
-                        Text("History Sample Interval", style = MaterialTheme.typography.labelLarge)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            listOf(60_000L to "1m", 300_000L to "5m", 1_800_000L to "30m", 3_600_000L to "1h", 86_400_000L to "24h").forEach { (ms, label) ->
-                                FilterChip(selected = sampleMs == ms, onClick = { viewModel.setHistorySampleMs(ms) },
-                                    label = { Text(label) })
-                            }
-                        }
-
-                        // History retention
-                        val retentionDays by viewModel.historyRetentionDays.collectAsState()
-                        Text("History Retention", style = MaterialTheme.typography.labelLarge)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            listOf(7, 14, 30, 60, 90).forEach { d ->
-                                FilterChip(selected = retentionDays == d, onClick = { viewModel.setHistoryRetentionDays(d) },
-                                    label = { Text("${d}d") })
-                            }
-                        }
 
                         HorizontalDivider()
 
@@ -273,130 +255,14 @@ fun SettingsScreen(
                         AlertToggleRow("Scheduled command failed",alertScheduleFailed, { viewModel.setAlertScheduleFailed(it) })
                         AlertToggleRow("Cook started remotely",   alertCookStarted,    { viewModel.setAlertCookStarted(it) })
 
-                        HorizontalDivider()
-
-                        // Scheduled command retries (cooker unreachable at the scheduled time)
-                        val schedRetryMs by viewModel.schedulerRetryMs.collectAsState()
-                        val schedMaxRetries by viewModel.schedulerMaxRetries.collectAsState()
-                        Text("Scheduled command retries", style = MaterialTheme.typography.labelLarge)
-                        Text("If the cooker can't be reached at the scheduled time, try again this many times before alerting.",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            listOf(0, 3, 5, 10).forEach { n ->
-                                FilterChip(selected = schedMaxRetries == n, onClick = { viewModel.setSchedulerMaxRetries(n) },
-                                    label = { Text(if (n == 0) "No retry" else "$n×") })
-                            }
-                        }
-                        Text("Retry every", style = MaterialTheme.typography.bodyMedium)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            listOf(30_000L to "30s", 60_000L to "1m", 120_000L to "2m", 300_000L to "5m").forEach { (ms, label) ->
-                                FilterChip(selected = schedRetryMs == ms, onClick = { viewModel.setSchedulerRetryMs(ms) },
-                                    label = { Text(label) })
-                            }
-                        }
-
-                        HorizontalDivider()
-
-                        // Auto min threshold PCT
-                        val autoPct by viewModel.thresholdAutoPct.collectAsState()
-                        val pctInt = (autoPct * 100).toInt()
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("Auto min alert threshold", style = MaterialTheme.typography.bodyMedium)
-                                    Text("$pctInt% below target temp",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                Text("$pctInt%",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.primary)
-                            }
-                            androidx.compose.material3.Slider(
-                                value = autoPct,
-                                onValueChange = { viewModel.setThresholdAutoPct(it) },
-                                valueRange = 0.01f..0.30f,
-                                steps = 28,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-
-                        HorizontalDivider()
-
-                        // Reconnect backoff / offline alert delay
-                        val reconnectCsv by viewModel.reconnectIntervalsCsv.collectAsState()
-                        var reconnectText by remember { mutableStateOf(reconnectCsv) }
-                        // Follow the stored value when it changes elsewhere (or finishes loading),
-                        // unless it is just our own save coming back.
-                        LaunchedEffect(reconnectCsv) {
-                            val normalized = reconnectText.split(",").mapNotNull { it.trim().toIntOrNull() }.filter { it > 0 }.joinToString(",")
-                            if (normalized != reconnectCsv) reconnectText = reconnectCsv
-                        }
-                        val parsedIntervals = remember(reconnectText) {
-                            reconnectText.split(",").mapNotNull { it.trim().toIntOrNull() }.filter { it > 0 }
-                        }
-                        val totalOfflineMin = parsedIntervals.sum()
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Reconnect before offline alert", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                "Silently retry after these minutes on a dropped connection. " +
-                                    "Alert only if still offline after all retries.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            // Save once typing pauses: saving every keystroke stored half-typed
-                            // values ("1,") and reset the field under the cursor.
-                            LaunchedEffect(reconnectText) {
-                                if (reconnectText == reconnectCsv) return@LaunchedEffect
-                                kotlinx.coroutines.delay(1_000L)
-                                viewModel.setReconnectIntervalsCsv(reconnectText)
-                            }
-                            OutlinedTextField(
-                                value = reconnectText,
-                                onValueChange = { reconnectText = it },
-                                label = { Text("Retry intervals (minutes, comma-separated)") },
-                                placeholder = { Text("1,3,6") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Text(
-                                if (parsedIntervals.isEmpty())
-                                    "Using default 1,3,6 → alert after 10 min offline"
-                                else
-                                    "Alert after ~$totalOfflineMin min offline " +
-                                        "(${parsedIntervals.joinToString(" + ") { "$it" }} min)",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
                     }
                 }
 
                 Spacer(Modifier.height(16.dp))
 
-                // ── Alert Sound & Vibration ───────────────────────────────────
-                SectionHeader("Alert Sound & Vibration")
-                Spacer(Modifier.height(8.dp))
-                AlertSoundCard(viewModel = viewModel)
-
-                Spacer(Modifier.height(16.dp))
-
-                // ── Background & Battery ──────────────────────────────────────
-                SectionHeader("Cook Guard")
-                Spacer(Modifier.height(8.dp))
-                CookGuardCard(viewModel)
-
-                Spacer(Modifier.height(16.dp))
-
-                SectionHeader("Background & Battery")
-                Spacer(Modifier.height(8.dp))
-                BackgroundRunningCard(onTestAlarm = { viewModel.testAlarm() }, alarmVolumeOk = { viewModel.alarmVolumeOk() })
-
-                Spacer(Modifier.height(16.dp))
-
+                // ── App ───────────────────────────────────────────────────────
                 // ── GitHub Token ──────────────────────────────────────────────
-                SectionHeader("GitHub Token")
+                SectionHeader("Updates & bug reports (GitHub token)")
                 Spacer(Modifier.height(8.dp))
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -749,6 +615,138 @@ fun SettingsScreen(
                     }
                 }
 
+                Spacer(Modifier.height(16.dp))
+
+                // ── Advanced: tuning most people never need ───────────────────
+                var showAdvanced by remember { mutableStateOf(false) }
+                TextButton(onClick = { showAdvanced = !showAdvanced }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (showAdvanced) "Hide advanced settings" else "Advanced settings",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (showAdvanced) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        // History sample interval
+                        val sampleMs by viewModel.historySampleMs.collectAsState()
+                        Text("History Sample Interval", style = MaterialTheme.typography.labelLarge)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf(60_000L to "1m", 300_000L to "5m", 1_800_000L to "30m", 3_600_000L to "1h", 86_400_000L to "24h").forEach { (ms, label) ->
+                                FilterChip(selected = sampleMs == ms, onClick = { viewModel.setHistorySampleMs(ms) },
+                                    label = { Text(label) })
+                            }
+                        }
+
+                        // History retention
+                        val retentionDays by viewModel.historyRetentionDays.collectAsState()
+                        Text("History Retention", style = MaterialTheme.typography.labelLarge)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf(7, 14, 30, 60, 90).forEach { d ->
+                                FilterChip(selected = retentionDays == d, onClick = { viewModel.setHistoryRetentionDays(d) },
+                                    label = { Text("${d}d") })
+                            }
+                        }
+
+
+                        HorizontalDivider()
+
+                        // Scheduled command retries (cooker unreachable at the scheduled time)
+                        val schedRetryMs by viewModel.schedulerRetryMs.collectAsState()
+                        val schedMaxRetries by viewModel.schedulerMaxRetries.collectAsState()
+                        Text("Scheduled command retries", style = MaterialTheme.typography.labelLarge)
+                        Text("If the cooker can't be reached at the scheduled time, try again this many times before alerting.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf(0, 3, 5, 10).forEach { n ->
+                                FilterChip(selected = schedMaxRetries == n, onClick = { viewModel.setSchedulerMaxRetries(n) },
+                                    label = { Text(if (n == 0) "No retry" else "$n×") })
+                            }
+                        }
+                        Text("Retry every", style = MaterialTheme.typography.bodyMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf(30_000L to "30s", 60_000L to "1m", 120_000L to "2m", 300_000L to "5m").forEach { (ms, label) ->
+                                FilterChip(selected = schedRetryMs == ms, onClick = { viewModel.setSchedulerRetryMs(ms) },
+                                    label = { Text(label) })
+                            }
+                        }
+
+                        HorizontalDivider()
+
+                        // Auto min threshold PCT
+                        val autoPct by viewModel.thresholdAutoPct.collectAsState()
+                        val pctInt = (autoPct * 100).toInt()
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("Auto min alert threshold", style = MaterialTheme.typography.bodyMedium)
+                                    Text("$pctInt% below target temp",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Text("$pctInt%",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.primary)
+                            }
+                            androidx.compose.material3.Slider(
+                                value = autoPct,
+                                onValueChange = { viewModel.setThresholdAutoPct(it) },
+                                valueRange = 0.01f..0.30f,
+                                steps = 28,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        HorizontalDivider()
+
+                        // Reconnect backoff / offline alert delay
+                        val reconnectCsv by viewModel.reconnectIntervalsCsv.collectAsState()
+                        var reconnectText by remember { mutableStateOf(reconnectCsv) }
+                        // Follow the stored value when it changes elsewhere (or finishes loading),
+                        // unless it is just our own save coming back.
+                        LaunchedEffect(reconnectCsv) {
+                            val normalized = reconnectText.split(",").mapNotNull { it.trim().toIntOrNull() }.filter { it > 0 }.joinToString(",")
+                            if (normalized != reconnectCsv) reconnectText = reconnectCsv
+                        }
+                        val parsedIntervals = remember(reconnectText) {
+                            reconnectText.split(",").mapNotNull { it.trim().toIntOrNull() }.filter { it > 0 }
+                        }
+                        val totalOfflineMin = parsedIntervals.sum()
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Reconnect before offline alert", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Silently retry after these minutes on a dropped connection. " +
+                                    "Alert only if still offline after all retries.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            // Save once typing pauses: saving every keystroke stored half-typed
+                            // values ("1,") and reset the field under the cursor.
+                            LaunchedEffect(reconnectText) {
+                                if (reconnectText == reconnectCsv) return@LaunchedEffect
+                                kotlinx.coroutines.delay(1_000L)
+                                viewModel.setReconnectIntervalsCsv(reconnectText)
+                            }
+                            OutlinedTextField(
+                                value = reconnectText,
+                                onValueChange = { reconnectText = it },
+                                label = { Text("Retry intervals (minutes, comma-separated)") },
+                                placeholder = { Text("1,3,6") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text(
+                                if (parsedIntervals.isEmpty())
+                                    "Using default 1,3,6 → alert after 10 min offline"
+                                else
+                                    "Alert after ~$totalOfflineMin min offline " +
+                                        "(${parsedIntervals.joinToString(" + ") { "$it" }} min)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        }
+                    }
+                }
                 Spacer(Modifier.height(24.dp))
             }
         }
@@ -900,11 +898,6 @@ private fun AlertToggleRow(label: String, checked: Boolean, onToggle: (Boolean) 
     }
 }
 
-/**
- * Checklist card guiding the user through OS-level settings required to keep
- * the app running reliably in the background during an active cook. Every row reflects the
- * phone's actual state, re-checked each time the user comes back from system settings.
- */
 /** Cook guard options: what protects a long cook overnight. */
 @Composable
 private fun CookGuardCard(viewModel: SettingsViewModel) {
@@ -960,11 +953,17 @@ private fun CookGuardCard(viewModel: SettingsViewModel) {
     }
 }
 
+/**
+ * "Ready for tonight?" — every phone setting an overnight cook depends on, each showing the
+ * phone's actual state (re-checked on return from system settings). All fine: one green line
+ * and a Test alarm button; otherwise the items to fix are listed first.
+ */
 @Composable
 private fun BackgroundRunningCard(onTestAlarm: () -> Unit, alarmVolumeOk: () -> Boolean) {
     val context = LocalContext.current
     val pm = context.getSystemService(android.os.PowerManager::class.java)
     val am = context.getSystemService(android.app.ActivityManager::class.java)
+    val nm = context.getSystemService(android.app.NotificationManager::class.java)
 
     fun batteryExemptNow() = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
     // Notifications can be off with the permission granted (app or system toggle), so ask
@@ -974,14 +973,19 @@ private fun BackgroundRunningCard(onTestAlarm: () -> Unit, alarmVolumeOk: () -> 
     // even when the app is otherwise exempt.
     fun backgroundRestrictedNow() = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P &&
         am?.isBackgroundRestricted == true
+    fun exactAlarmsNow() = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S ||
+        context.getSystemService(android.app.AlarmManager::class.java)?.canScheduleExactAlarms() == true
+    // Android 14+: showing the alarm screen over the lock screen needs the user's OK.
+    fun fullScreenNow() = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
+        nm?.canUseFullScreenIntent() == true
 
     var batteryExempt by remember { mutableStateOf(batteryExemptNow()) }
     var notificationsOn by remember { mutableStateOf(notificationsOnNow()) }
     var backgroundRestricted by remember { mutableStateOf(backgroundRestrictedNow()) }
-    fun exactAlarmsNow() = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S ||
-        context.getSystemService(android.app.AlarmManager::class.java)?.canScheduleExactAlarms() == true
     var exactAlarms by remember { mutableStateOf(exactAlarmsNow()) }
+    var fullScreen by remember { mutableStateOf(fullScreenNow()) }
     var volumeOk by remember { mutableStateOf(alarmVolumeOk()) }
+    var showAll by remember { mutableStateOf(false) }
 
     // Re-check whenever the screen resumes — i.e. after returning from system settings.
     val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
@@ -992,6 +996,7 @@ private fun BackgroundRunningCard(onTestAlarm: () -> Unit, alarmVolumeOk: () -> 
                 notificationsOn = notificationsOnNow()
                 backgroundRestricted = backgroundRestrictedNow()
                 exactAlarms = exactAlarmsNow()
+                fullScreen = fullScreenNow()
                 volumeOk = alarmVolumeOk()
             }
         }
@@ -999,112 +1004,85 @@ private fun BackgroundRunningCard(onTestAlarm: () -> Unit, alarmVolumeOk: () -> 
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
 
-    val openAppDetails = {
-        context.startActivity(
-            Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                data = android.net.Uri.parse("package:${context.packageName}")
+    fun open(intent: Intent) { runCatching { context.startActivity(intent) } }
+    val pkgUri = android.net.Uri.parse("package:${context.packageName}")
+    val backgroundOk = batteryExempt && !backgroundRestricted
+
+    data class Check(val label: String, val ok: Boolean, val description: String, val fix: String?, val onFix: () -> Unit)
+    val checks = listOf(
+        Check("Battery optimization off", batteryExempt,
+            if (batteryExempt) "Android won't stop the app while you sleep" else "Android may stop the app while you sleep",
+            "Fix") { open(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).setData(pkgUri)) },
+        Check("Background activity allowed", backgroundOk,
+            when {
+                backgroundRestricted -> "Battery is set to \"Restricted\" — the connection is cut in the background. " +
+                    "Open App settings → Battery → \"Unrestricted\"."
+                backgroundOk -> "The connection stays alive in the background"
+                else -> "Set Settings → Apps → Anova → Battery to \"Unrestricted\" (on some phones also enable \"Autostart\")."
+            },
+            "Open app settings") { open(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).setData(pkgUri)) },
+        Check("Notifications on", notificationsOn,
+            if (notificationsOn) "Alarms reach you with the app closed" else "Turn notifications on so alarms can reach you",
+            "Fix") {
+            open(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName))
+        },
+        Check("Alarm screen over the lock screen", fullScreen,
+            if (fullScreen) "An alarm wakes the screen and shows what happened"
+            else "Allow \"full-screen notifications\" so an alarm wakes the screen — otherwise it's only a notification",
+            "Fix") {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+                open(Intent(android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).setData(pkgUri))
+        },
+        Check("Alarms & reminders allowed", exactAlarms,
+            if (exactAlarms) "The cook guard wakes the app on time in deep sleep"
+            else "Allow \"Alarms & reminders\" so checks run on time in deep sleep",
+            "Fix") {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S)
+                open(Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).setData(pkgUri))
+        },
+        Check("Alarm volume on", volumeOk,
+            if (volumeOk) "Alarms sound through Silent and Do Not Disturb"
+            else "Your alarm volume is 0 — cook alarms would be silent. Turn it up in Sound settings.",
+            null) {}
+    )
+    val okCount = checks.count { it.ok }
+    val allGood = okCount == checks.size
+
+    Column(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(if (allGood) Night.GoodBg else Night.Panel)
+            .border(1.dp, if (allGood) Night.Good.copy(alpha = 0.35f) else Night.Warn.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(if (allGood) Icons.Default.CheckCircle else Icons.Default.Warning, null,
+                tint = if (allGood) Night.Good else Night.Warn, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(if (allGood) "Ready for an overnight cook" else "Not ready for tonight",
+                    fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Night.Text)
+                Text(if (allGood) "$okCount of ${checks.size} OK" else "${checks.size - okCount} to fix · $okCount of ${checks.size} OK",
+                    fontSize = 14.sp, color = if (allGood) Night.Good else Night.Warn)
             }
-        )
-    }
+        }
+        OutlinedButton(
+            onClick = { onTestAlarm(); volumeOk = alarmVolumeOk() },
+            modifier = Modifier.fillMaxWidth().height(48.dp)
+        ) { Text("Test alarm (5 seconds)") }
 
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            val allGood = batteryExempt && notificationsOn && !backgroundRestricted && exactAlarms && volumeOk
-            Text(
-                if (allGood) "All set — the app can stay active and send alerts while you sleep."
-                else "For the app to stay active and send alerts while you sleep, complete the checklist below.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
+        val shown = if (showAll) checks else checks.filter { !it.ok }
+        shown.forEach { c ->
             HorizontalDivider()
-
-            // 1. Battery optimization
             BackgroundCheckRow(
-                label = "Battery optimization disabled",
-                description = if (batteryExempt) "App is exempt — won't be killed in the background"
-                              else "App may be killed by Android while you sleep",
-                checked = batteryExempt,
-                buttonLabel = if (batteryExempt) null else "Fix",
-                onButtonClick = {
-                    context.startActivity(
-                        Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                            data = android.net.Uri.parse("package:${context.packageName}")
-                        }
-                    )
-                }
+                label = c.label, description = c.description, checked = c.ok,
+                buttonLabel = if (c.ok) null else c.fix, onButtonClick = c.onFix
             )
-
-            HorizontalDivider()
-
-            // 2. Notifications
-            BackgroundCheckRow(
-                label = "Notifications allowed",
-                description = if (notificationsOn) "Alerts will appear even when the app is in the background"
-                              else "Turn notifications on so alerts can reach you",
-                checked = notificationsOn,
-                buttonLabel = if (notificationsOn) null else "Fix",
-                onButtonClick = {
-                    context.startActivity(
-                        Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                            putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
-                        }
-                    )
-                }
-            )
-
-            HorizontalDivider()
-
-            // 3. Background activity (Samsung/Xiaomi/Huawei "Restricted" / sleeping apps)
-            val backgroundOk = batteryExempt && !backgroundRestricted
-            BackgroundCheckRow(
-                label = "Background activity allowed",
-                description = when {
-                    backgroundRestricted ->
-                        "Battery is set to \"Restricted\" — the connection will be cut in the background. " +
-                            "Open App Settings → Battery → \"Unrestricted\"."
-                    backgroundOk ->
-                        "Battery is unrestricted — the connection stays alive in the background"
-                    else ->
-                        "Set Settings → Apps → Anova → Battery to \"Unrestricted\" " +
-                            "(on some phones also enable \"Autostart\")."
-                },
-                checked = backgroundOk,
-                buttonLabel = if (backgroundOk) null else "Open App Settings",
-                onButtonClick = openAppDetails
-            )
-
-            HorizontalDivider()
-
-            // 4. Exact alarms (the cook guard's wake-ups in deep sleep, schedules)
-            BackgroundCheckRow(
-                label = "Alarms & reminders allowed",
-                description = if (exactAlarms) "The cook guard can wake the app on time during the night"
-                              else "Allow \"Alarms & reminders\" so checks run on time in deep sleep",
-                checked = exactAlarms,
-                buttonLabel = if (exactAlarms) null else "Fix",
-                onButtonClick = {
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                        context.startActivity(Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
-                            .setData(android.net.Uri.parse("package:${context.packageName}")))
-                    }
-                }
-            )
-
-            HorizontalDivider()
-
-            // 5. Alarm volume — alarms play on the alarm stream, which can be turned down to 0
-            BackgroundCheckRow(
-                label = "Alarm volume on",
-                description = if (volumeOk) "Alarms will be heard — tap Test alarm to check how loud"
-                              else "Your alarm volume is 0 — cook alarms would be silent. Turn it up in Sound settings.",
-                checked = volumeOk,
-                buttonLabel = "Test alarm",
-                onButtonClick = { onTestAlarm(); volumeOk = alarmVolumeOk() }
-            )
+        }
+        TextButton(onClick = { showAll = !showAll }, modifier = Modifier.fillMaxWidth()) {
+            Text(if (showAll) "Hide checklist" else "Show all ${checks.size} checks", color = Night.TextDim)
         }
     }
 }

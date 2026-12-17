@@ -6,6 +6,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.template.app.anova.AnovaSettings
+import com.template.app.anova.GuardRules
 import com.template.app.anova.TempUnit
 import com.template.app.anova.Temperatures
 import com.template.app.history.TemperatureReadingDao
@@ -13,14 +14,13 @@ import com.template.app.logging.AppLogger
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -30,15 +30,8 @@ import java.util.Date
 import java.util.Locale
 import javax.inject.Inject
 
-enum class HistoryRange(val label: String, val ms: Long) {
-    /** The most recent cook session (spec: "graph per cook session"). Searched within 30 days. */
-    LAST_COOK("Last cook", 30 * 86_400_000L),
-    H6("6h", 6 * 3_600_000L),
-    H24("24h", 24 * 3_600_000L),
-    D7("7d", 7 * 86_400_000L),
-    D30("30d", 30 * 86_400_000L),
-    ALL("All", Long.MAX_VALUE / 4)
-}
+/** How far back History looks for cooks. */
+const val COOKS_WINDOW_MS = 30 * 86_400_000L
 
 /** A reading converted to the user's display unit. */
 data class HistoryPoint(
@@ -76,10 +69,6 @@ class HistoryViewModel @Inject constructor(
     @ApplicationContext private val context: Context
 ) : ViewModel() {
 
-    private val _range = MutableStateFlow(HistoryRange.LAST_COOK)
-    val range: StateFlow<HistoryRange> = _range.asStateFlow()
-    fun setRange(r: HistoryRange) { _range.value = r }
-
     val useCelsius: StateFlow<Boolean> = settings.tempUnitCelsius
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
@@ -87,14 +76,13 @@ class HistoryViewModel @Inject constructor(
     val sampleMs: StateFlow<Long> = settings.historySampleMs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AnovaSettings.DEFAULT_HISTORY_SAMPLE_MS)
 
-    /** Points in the selected range, oldest first, in the display unit. */
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val points: StateFlow<List<HistoryPoint>> = combine(
-        _range.flatMapLatest { r -> readingDao.getReadingsSince(System.currentTimeMillis() - r.ms) },
+    /** Cooks recorded in the last [COOKS_WINDOW_MS], newest first, in the display unit. */
+    val cooks: StateFlow<List<CookSummary>> = combine(
+        readingDao.getReadingsSince(System.currentTimeMillis() - COOKS_WINDOW_MS),
         settings.tempUnitCelsius,
         settings.historySampleMs,
-        _range
-    ) { rows, celsius, sample, range ->
+        settings.guardSafeTempC
+    ) { rows, celsius, sample, safeC ->
         val to = if (celsius) TempUnit.CELSIUS else TempUnit.FAHRENHEIT
         val converted = rows.map { r ->
             val from = Temperatures.unitFromStored(r.unit)
@@ -105,9 +93,17 @@ class HistoryViewModel @Inject constructor(
                 status = r.status
             )
         }
-        if (range == HistoryRange.LAST_COOK) HistorySessions.lastCook(converted, maxGapMs(sample))
-        else converted
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        val lineFor = { target: Float ->
+            Temperatures.fromCelsius(GuardRules.safeLineC(safeC, Temperatures.toCelsius(target, to)), celsius)
+        }
+        CookHistory.split(converted, maxGapMs(sample), lineFor)
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _selected = MutableStateFlow<Long?>(null)
+    /** The cook shown on top (its start time); null = the newest. */
+    val selected: StateFlow<Long?> = _selected.asStateFlow()
+    fun select(startMs: Long?) { _selected.value = startMs }
 
     private val _message = MutableStateFlow<String?>(null)
     /** One-off feedback (e.g. export failed). */

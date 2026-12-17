@@ -4,7 +4,19 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import com.template.app.ui.theme.Night
+import com.template.app.ui.theme.NightPrimaryButton
+import com.template.app.ui.theme.NightSectionLabel
+import com.template.app.ui.theme.NightSystemBars
+import com.template.app.ui.theme.NightTopBar
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -76,7 +88,6 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ScheduleScreen(
     onBack: () -> Unit,
@@ -89,6 +100,8 @@ fun ScheduleScreen(
     var editing by remember { mutableStateOf<ScheduleEntry?>(null) }
     var showEditor by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    val is24 = android.text.format.DateFormat.is24HourFormat(context)
+    NightSystemBars()
 
     // Re-check the exact-alarm permission when returning from system settings.
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -98,28 +111,32 @@ fun ScheduleScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Schedule") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
-                }
-            )
-        },
-        floatingActionButton = {
-            FloatingActionButton(onClick = { editing = null; showEditor = true }, containerColor = AnovaOrange) {
-                Icon(Icons.Default.Add, "Add schedule")
-            }
-        }
-    ) { innerPadding ->
+    val upcoming = remember(schedules) { schedules.filter { it.isPending }.sortedBy { it.scheduledAtMs } }
+    val past = remember(schedules) { schedules.filterNot { it.isPending }.sortedByDescending { it.scheduledAtMs } }
+    fun deg(c: Float) = "%.1f°".format(Temperatures.fromCelsius(c, useCelsius))
+
+    Column(Modifier.fillMaxSize().background(Night.Bg)) {
+        NightTopBar("Schedule", onBack)
         LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(innerPadding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            item(key = "headline") {
+                val next = upcoming.firstOrNull()
+                Text(
+                    when {
+                        next == null -> "Nothing scheduled."
+                        next.type == ScheduleEntry.TYPE_START ->
+                            "Next: start" + (next.targetTemp?.let { " at ${deg(it)}" } ?: "") + " ${whenPhrase(next.scheduledAtMs, is24)}."
+                        else -> "Next: stop ${whenPhrase(next.scheduledAtMs, is24)}."
+                    },
+                    fontSize = 22.sp, lineHeight = 30.sp, color = Night.Text,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+            }
             if (!exactAllowed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                item {
+                item(key = "exact") {
                     WarningCard(
                         "Exact alarms are off for this app, so schedules may run several minutes late.",
                         action = "Allow"
@@ -130,38 +147,33 @@ fun ScheduleScreen(
                     }
                 }
             }
-            item {
-                Text(
-                    "The phone sends the command at the scheduled time — it must be on, but the app " +
-                        "doesn't need to be open. It connects to the cooker automatically.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            if (schedules.isEmpty()) {
-                item {
-                    Box(Modifier.fillMaxWidth().padding(top = 48.dp), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("No scheduled commands", style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Spacer(Modifier.height(8.dp))
-                            Text("Tap + to schedule a start or stop", style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
-            }
-            items(schedules, key = { it.id }) { entry ->
+            items(upcoming, key = { it.id }) { entry ->
                 val running = entry.id == runningId
                 ScheduleCard(
-                    entry = entry,
-                    useCelsius = useCelsius,
-                    running = running,
+                    entry = entry, deg = ::deg, is24 = is24, running = running,
                     // Editing a command that is already being sent would race with it.
-                    onEdit = if (entry.isPending && !running) ({ editing = entry; showEditor = true }) else null,
+                    onEdit = if (!running) ({ editing = entry; showEditor = true }) else null,
                     onDelete = { vm.delete(entry) }
                 )
             }
+            item(key = "note") {
+                Text(
+                    "The phone wakes up to send these, even overnight — the app doesn't need to be open. " +
+                        "Keep the cooker in water.",
+                    fontSize = 14.sp, lineHeight = 20.sp, color = Night.TextFaint,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
+                )
+            }
+            if (past.isNotEmpty()) {
+                item(key = "past") { NightSectionLabel("Past", Modifier.padding(top = 8.dp)) }
+                items(past, key = { it.id }) { entry ->
+                    ScheduleCard(entry = entry, deg = ::deg, is24 = is24, running = false,
+                        onEdit = null, onDelete = { vm.delete(entry) })
+                }
+            }
+        }
+        Column(Modifier.navigationBarsPadding().padding(horizontal = 24.dp, vertical = 12.dp)) {
+            NightPrimaryButton("Add a start or stop", onClick = { editing = null; showEditor = true })
         }
     }
 
@@ -177,88 +189,91 @@ fun ScheduleScreen(
 
 @Composable
 private fun WarningCard(text: String, action: String, onAction: () -> Unit) {
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
-        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.Warning, null, tint = MaterialTheme.colorScheme.onErrorContainer)
-            Spacer(Modifier.width(8.dp))
-            Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onErrorContainer)
-            TextButton(onClick = onAction) { Text(action) }
-        }
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Night.Panel)
+            .border(1.dp, Night.Warn.copy(alpha = 0.4f), RoundedCornerShape(20.dp)).padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(Icons.Default.Warning, null, tint = Night.Warn, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(12.dp))
+        Text(text, Modifier.weight(1f), fontSize = 14.sp, lineHeight = 20.sp, color = Night.TextSoft)
+        TextButton(onClick = onAction) { Text(action, color = Night.Warn, fontWeight = FontWeight.SemiBold) }
     }
 }
 
-/** Card date in the phone's 12/24-hour style. */
-@Composable
-private fun rememberCardDateFmt(): SimpleDateFormat {
-    val is24 = android.text.format.DateFormat.is24HourFormat(LocalContext.current)
-    return remember(is24) { SimpleDateFormat(if (is24) "EEE, MMM d  HH:mm" else "EEE, MMM d  h:mm a", Locale.getDefault()) }
+/** "today at 07:00", "tomorrow at 7:00 AM", "on Sat 19 Dec at 07:00". */
+private fun whenPhrase(atMs: Long, is24: Boolean): String {
+    val day = dayWord(atMs)
+    val time = SimpleDateFormat(if (is24) "HH:mm" else "h:mm a", Locale.getDefault()).format(Date(atMs))
+    return when (day) { "Today" -> "today"; "Tomorrow" -> "tomorrow"; else -> "on $day" } + " at $time"
+}
+
+private fun dayWord(ms: Long): String {
+    val cal = Calendar.getInstance()
+    fun key(c: Calendar) = c.get(Calendar.YEAR) * 1000 + c.get(Calendar.DAY_OF_YEAR)
+    val today = key(cal)
+    cal.add(Calendar.DAY_OF_YEAR, 1)
+    val tomorrow = key(cal)
+    cal.add(Calendar.DAY_OF_YEAR, -2)
+    val yesterday = key(cal)
+    cal.timeInMillis = ms
+    return when (key(cal)) {
+        today -> "Today"
+        tomorrow -> "Tomorrow"
+        yesterday -> "Yesterday"
+        else -> SimpleDateFormat("EEE d MMM", Locale.getDefault()).format(Date(ms))
+    }
 }
 
 @Composable
 private fun ScheduleCard(
     entry: ScheduleEntry,
-    useCelsius: Boolean,
+    deg: (Float) -> String,
+    is24: Boolean,
     running: Boolean,
     onEdit: (() -> Unit)?,
     onDelete: () -> Unit
 ) {
     val isStart = entry.type == ScheduleEntry.TYPE_START
-    val cardDateFmt = rememberCardDateFmt()
+    val pending = entry.isPending
     val (statusLabel, statusColor) = when {
-        running -> "Running…" to AnovaOrange
-        else -> when (entry.status) {
-        ScheduleEntry.STATUS_PENDING -> "Upcoming" to AnovaOrange
-        ScheduleEntry.STATUS_DONE    -> "Done" to MaterialTheme.colorScheme.primary
-        ScheduleEntry.STATUS_FAILED  -> "Failed" to MaterialTheme.colorScheme.error
-        ScheduleEntry.STATUS_MISSED  -> "Missed" to MaterialTheme.colorScheme.error
-        else                         -> entry.status to MaterialTheme.colorScheme.onSurfaceVariant
-        }
+        running -> "Sending now…" to Night.Accent
+        entry.status == ScheduleEntry.STATUS_PENDING -> null to Night.TextDim
+        entry.status == ScheduleEntry.STATUS_DONE -> "Done" to Night.Good
+        entry.status == ScheduleEntry.STATUS_FAILED -> "Failed" to Night.Danger
+        entry.status == ScheduleEntry.STATUS_MISSED -> "Missed" to Night.Danger
+        else -> entry.status to Night.TextDim
     }
-    Card(
-        modifier = Modifier.fillMaxWidth().then(if (onEdit != null) Modifier.clickable(onClick = onEdit) else Modifier),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (entry.isPending) MaterialTheme.colorScheme.surface
-                             else MaterialTheme.colorScheme.surfaceVariant
-        )
+    val timeFmt = SimpleDateFormat(if (is24) "HH:mm" else "h:mm a", Locale.getDefault())
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Night.Panel)
+            .then(if (onEdit != null) Modifier.clickable(onClickLabel = "Edit", onClick = onEdit) else Modifier)
+            .padding(start = 18.dp, top = 14.dp, bottom = 14.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                if (isStart) Icons.Default.PlayArrow else Icons.Default.Stop,
-                contentDescription = null,
-                tint = if (isStart) AnovaOrange else MaterialTheme.colorScheme.error
+        Column(Modifier.width(76.dp)) {
+            Text(timeFmt.format(Date(entry.scheduledAtMs)), fontSize = 22.sp, fontWeight = FontWeight.Light,
+                color = if (pending) Night.Text else Night.TextDim, maxLines = 1)
+            Text(dayWord(entry.scheduledAtMs), fontSize = 13.sp, color = Night.TextFaint, maxLines = 1)
+        }
+        Column(Modifier.weight(1f).padding(start = 8.dp)) {
+            Text(
+                if (isStart) "Start" + (entry.targetTemp?.let { " · ${deg(it)}" } ?: " · current setting") else "Stop",
+                fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                color = if (pending) (if (isStart) Night.Text else Night.Danger) else Night.TextDim
             )
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (isStart) "Start" else "Stop", style = MaterialTheme.typography.labelLarge)
-                    Spacer(Modifier.width(8.dp))
-                    Text(statusLabel, style = MaterialTheme.typography.labelSmall, color = statusColor)
-                }
-                Text(cardDateFmt.format(Date(entry.scheduledAtMs)),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (isStart) {
-                    val parts = buildList {
-                        entry.targetTemp?.let {
-                            add("%.1f%s".format(Temperatures.fromCelsius(it, useCelsius), if (useCelsius) "°C" else "°F"))
-                        } ?: add("current setpoint")
-                        entry.timerSeconds?.let { s -> add("timer ${s / 3600}h %02dm".format((s % 3600) / 60)) }
-                    }
-                    Text(parts.joinToString(" · "), style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                entry.resultMessage?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = statusColor)
-                }
+            Text(
+                if (isStart) entry.timerSeconds?.let { s -> "Timer ${s / 3600} h %02d m".format((s % 3600) / 60) } ?: "No timer"
+                else "Ends whatever is cooking",
+                fontSize = 14.sp, color = Night.TextDim, modifier = Modifier.padding(top = 2.dp)
+            )
+            statusLabel?.let {
+                Text(it + (entry.resultMessage?.let { m -> " — $m" } ?: ""), fontSize = 13.sp, color = statusColor,
+                    modifier = Modifier.padding(top = 4.dp))
             }
-            IconButton(onClick = onDelete) {
-                Icon(Icons.Default.Delete, "Delete", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+        }
+        IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.Default.Delete, "Delete", tint = Night.TextFaint)
         }
     }
 }
